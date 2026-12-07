@@ -325,3 +325,13 @@ Verification: Node unit tests for URL/filename/filter/merge/media classification
 ### Scope and priorities after v0.1
 
 Initial functional implementation is delivered locally. Before public release, validate the manual QA matrix and supported-site behavior, choose the final product names/license/attribution, and prepare distribution materials. HLS/DASH assembly, ZIP, remux and other roadmap items remain unimplemented. Future improvements should follow observed demand; no monitoring or publication was enabled.
+
+## ZIP保存の完了条件と受け渡し — 2026-12-07
+
+ZIPは全画像を入れ終えてから1つのファイルになるため、追加できた画像は `in_progress` のまま「ZIPに追加済み」と表示し、ZIPを受け渡せた時点でまとめて `complete` にする。停止・再読込・生成失敗では中断扱いになり、選択は残る。
+
+- 共有シートは成功の応答だけを保存完了とする。閉じた場合と、長い処理でユーザー操作の期限が切れた場合は未保存のまま、フッターのボタンでもう一度開ける。
+- 共有を使えない環境のダウンロードは結果を観測できないため、「保存できた」の確認で完了にする。確認か停止までは同じZIPを再ダウンロードできる。
+- ZIPはメモリ上で作る。iPhone・iPad・Androidは1ファイル150MiB（単独の大きな画像は除く）で区切り、残りは中断分の再試行で次のZIPにする。デスクトップはbatch上限の512MiB。
+- 保存中は新しいプレビュー取得を止めるが、表示済みのサムネイルは残す。
+- 下部の保存操作のエラーと完了表示はフッターに出す。

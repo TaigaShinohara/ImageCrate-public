@@ -179,6 +179,9 @@
       <button id="prepare-failed" class="secondary" hidden>中断分を新しい保存として準備</button>
       <button id="save" data-testid="save-button" class="primary" disabled><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg><span id="save-label">選択0件を保存</span></button>
     </div>
+    <div id="zip-delivery" class="zip-delivery" hidden><button id="zip-deliver" class="primary" type="button">ZIPを保存・共有</button><button id="zip-confirm" class="secondary" type="button" hidden>保存できた</button></div>
+    <p id="save-status" class="save-status" role="status" aria-live="polite" hidden></p>
+    <p id="save-error" class="error save-error" role="alert" hidden></p>
     <button id="return-gallery" class="quiet return-gallery" type="button">画像一覧へ戻る</button>
     <div id="batch-panel" class="batch-panel" hidden><progress id="batch-progress" max="1" value="0" aria-label="今回の保存の進捗"></progress><p id="batch" class="batch-status" role="status" aria-live="polite"></p><p id="batch-format" class="batch-format"></p><p id="batch-destination" class="batch-destination"></p></div>
   </div>

@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { saveSettings, destinationLabel } from '../extension/utils.js';
 
 test('safari environment without chrome.downloads loads background module safely', async () => {
@@ -79,30 +82,41 @@ test('safari environment without chrome.downloads loads background module safely
   }
 });
 
-test('mobile environment or missing chrome.downloads resolves default destination to zip', () => {
-  const isMobileClient = (nav) => (typeof nav !== 'undefined' && (nav.maxTouchPoints > 0 || /iPhone|iPad|iPod|Android/i.test(nav.userAgent || '')));
-  const hasChromeDownloads = (ch) => Boolean(ch?.downloads?.download);
+// workspace.js cannot be imported without a DOM, so run its own source for the decision.
+function defaultDestination({ navigator, chrome, remembered, directoryHandle }) {
+  const source = readFileSync(new URL('../extension/workspace.js', import.meta.url), 'utf8');
+  const parts = [/const isMobileClient = .*;/, /const hasChromeDownloads = .*;/, /const defaultDestination = [^;]*;/]
+    .map((pattern) => {
+      const match = source.match(pattern);
+      assert.ok(match, `workspace.js no longer contains ${pattern}`);
+      return match[0];
+    });
+  return new Function('navigator', 'chrome', 'remembered', 'directoryHandle', `${parts.join('\n')}\nreturn defaultDestination;`)(
+    navigator, chrome, remembered, directoryHandle);
+}
 
-  // Case 1: Desktop Chrome with downloads API -> default 'downloads'
-  const desktopChromeNav = { maxTouchPoints: 0, userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' };
-  const desktopChromeObj = { downloads: { download: () => {} } };
-  const desktopDefault = (!isMobileClient(desktopChromeNav) && hasChromeDownloads(desktopChromeObj)) ? 'downloads' : 'zip';
-  assert.equal(desktopDefault, 'downloads', 'Desktop Chrome defaults to downloads folder');
+test('workspace.js picks zip on mobile or without chrome.downloads', () => {
+  const mac = { maxTouchPoints: 0, userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' };
+  const iphone = { maxTouchPoints: 5, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' };
+  const android = { maxTouchPoints: 5, userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8)' };
+  const downloads = { downloads: { download: () => {} } };
 
-  // Case 2: Mobile Safari (iPhone) -> default 'zip'
-  const iphoneNav = { maxTouchPoints: 5, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' };
-  const iphoneChromeObj = {}; // No downloads API in mobile Safari
-  const iphoneDefault = (!isMobileClient(iphoneNav) && hasChromeDownloads(iphoneChromeObj)) ? 'downloads' : 'zip';
-  assert.equal(iphoneDefault, 'zip', 'iPhone Safari defaults to ZIP for Share Sheet integration');
+  assert.equal(defaultDestination({ navigator: mac, chrome: downloads }), 'downloads');
+  assert.equal(defaultDestination({ navigator: mac, chrome: {} }), 'zip', 'macOS Safari has no downloads API');
+  assert.equal(defaultDestination({ navigator: iphone, chrome: {} }), 'zip');
+  assert.equal(defaultDestination({ navigator: android, chrome: downloads }), 'zip');
+  assert.equal(defaultDestination({ navigator: mac, chrome: downloads, remembered: { destination: 'zip' } }), 'zip');
+  assert.equal(defaultDestination({ navigator: iphone, chrome: {}, remembered: { destination: 'directory' }, directoryHandle: {} }), 'directory');
+});
 
-  // Case 3: Android Chrome (touch enabled) -> default 'zip'
-  const androidNav = { maxTouchPoints: 5, userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8)' };
-  const androidDefault = (!isMobileClient(androidNav) && hasChromeDownloads(desktopChromeObj)) ? 'downloads' : 'zip';
-  assert.equal(androidDefault, 'zip', 'Mobile touch device defaults to ZIP for easy one-tap sharing');
-
-  // Case 4: Any browser without downloads API -> default 'zip'
-  const fallbackDefault = (!isMobileClient(desktopChromeNav) && hasChromeDownloads({})) ? 'downloads' : 'zip';
-  assert.equal(fallbackDefault, 'zip', 'Missing downloads API falls back to zip');
+test('safari:convert leaves the committed Xcode project untouched', () => {
+  const project = new URL('../safari/ImageCrate/ImageCrate.xcodeproj/project.xcproj', import.meta.url);
+  const before = readFileSync(project, 'utf8');
+  // Empty PATH: even if the guard regressed, xcrun could not run and overwrite the project.
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/safari-convert.mjs', import.meta.url))], { encoding: 'utf8', env: { PATH: '' } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /already exists/);
+  assert.equal(readFileSync(project, 'utf8'), before);
 });
 
 test('saveSettings and destinationLabel correctly format mobile zip batches', () => {

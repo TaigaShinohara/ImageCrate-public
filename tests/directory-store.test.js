@@ -150,3 +150,9 @@ test('malformed existing policy fails without remembering a destination', async 
   await assert.rejects(h.putLastDestination({handle,destination:'directory'}),/読み込めません/);
   assert.equal(h.records.has('last'),false);assert.equal(h.records.has('last-destination'),false);
 });
+
+test('the ZIP destination is remembered like the others', async () => {
+  const h = await fixture();
+  await h.putLastDestination({destination:'zip'});
+  assert.deepEqual(await h.getLastDestination(), {handle:null,destination:'zip'});
+});

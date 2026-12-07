@@ -66,3 +66,9 @@ test('ZipArchive generates a valid PKZIP 2.0 archive with multiple files and UTF
     await unlink(tmpZip).catch(() => {});
   }
 });
+
+test('slice-wise CRC-32 matches the whole-buffer result', async () => {
+  const bytes = Uint8Array.from({length: 1000}, (_, i) => i % 251);
+  assert.equal(await computeBlobCrc32(new Blob([bytes]), 7), crc32(bytes));
+  assert.equal(await computeBlobCrc32(new Blob([])), 0);
+});

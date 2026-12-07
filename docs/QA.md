@@ -382,3 +382,8 @@ reportと画面: `/private/tmp/imagecrate-ux-final/`、`/private/tmp/imagecrate-
   - `node tests/security-browser.mjs`: 18 checks PASS
   - `npm run test:ux`: 29 checks PASS
 
+
+## ZIP保存の受け渡し修正 — 2026-12-07
+
+- `tests/zip-browser.mjs`（`npm run test:browser` に含む）: 隔離Chromeで、ZIP設定の適用、共有の取消・期限切れ・成功、停止、再読込と再試行、ダウンロードの再実行と確認、0バイト応答、フッターのエラー表示を確認。`navigator.share` / `canShare` はテストで置き換えている。
+- 未確認: 実機のiOS / iPadOS Safariの共有シート、ダウンロード、150MiB付近のメモリ挙動。

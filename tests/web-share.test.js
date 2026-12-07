@@ -93,3 +93,32 @@ test('shareOrDownloadZip uses navigator.share when available and handles user ca
     if (originalDescriptor) Object.defineProperty(globalThis, 'navigator', originalDescriptor);
   }
 });
+
+function withGlobals(values, run) {
+  const previous = Object.keys(values).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+  for (const [key, value] of Object.entries(values)) Object.defineProperty(globalThis, key, {value, configurable: true, writable: true});
+  return Promise.resolve().then(run).finally(() => {
+    for (const [key, descriptor] of previous) descriptor ? Object.defineProperty(globalThis, key, descriptor) : delete globalThis[key];
+  });
+}
+const anchorDocument = {body: {appendChild() {}}, createElement: () => ({click() {}, remove() {}})};
+
+test('a download URL stays valid until the caller releases it', async () => {
+  const revoked = [];
+  await withGlobals({navigator: {}, document: anchorDocument, URL: {createObjectURL: () => 'blob:x', revokeObjectURL: url => revoked.push(url)}}, async () => {
+    const result = await shareOrDownloadZip(new Blob(['x']), 'a.zip');
+    await new Promise(resolve => setTimeout(resolve, 1600));
+    assert.deepEqual(revoked, []);
+    result.release(); result.release();
+    assert.deepEqual(revoked, ['blob:x']);
+  });
+});
+
+test('an expired user activation asks for another click instead of claiming a download', async () => {
+  const navigator = {canShare: () => true, share: async () => { throw new DOMException('expired', 'NotAllowedError'); }};
+  await withGlobals({navigator, document: {createElement: () => assert.fail('must not download')}}, async () => {
+    const result = await shareOrDownloadZip(new Blob(['x']), 'a.zip');
+    assert.equal(result.ok, false);
+    assert.equal(result.needsGesture, true);
+  });
+});

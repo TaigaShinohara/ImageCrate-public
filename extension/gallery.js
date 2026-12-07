@@ -106,7 +106,7 @@ export class Gallery {
     this.permissionURLs=new Map();this.permissionRows=new Map();this.permissionRequests=new Set();this.permissionMessages=new Map();
     this.previewObserver=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
       for(const entry of entries){const binding=[...this.previewBindings].find(value=>value.container===entry.target);if(!binding)continue;
-        binding.visible=entry.isIntersecting;if(binding.visible)this.loadPreview(binding);else this.cancelPreview(binding);
+        binding.visible=entry.isIntersecting;if(binding.visible)this.loadPreview(binding);else if(!this.previewsPaused||!binding.handle)this.cancelPreview(binding);
       }
     },{rootMargin:'160px'}):null;
     $('view-all').addEventListener('click',()=>this.setMode('all'));
@@ -176,8 +176,11 @@ export class Gallery {
   cancelPreview(binding){
     binding.generation++;binding.controller?.abort();binding.controller=null;binding.pending=false;
     binding.handle?.release();binding.handle=null;
-    binding.container.replaceChildren(node('span','preview-error',binding.host?'プレビューを読み込みます…':'この画像はプレビューに対応していません。'));
+    binding.container.replaceChildren(node('span','preview-error',this.waitingText(binding.host)));
     this.showPreviewConsent(binding,false);
+  }
+  waitingText(host){
+    return !host?'この画像はプレビューに対応していません。':this.previewsPaused?'プレビューは一時停止中です。':'プレビューを読み込みます…';
   }
   showPreviewConsent(binding,show){
     if(binding.button){
@@ -264,7 +267,13 @@ export class Gallery {
   refreshPreviews(){
     for(const binding of this.previewBindings){this.cancelPreview(binding);if(binding.visible)this.loadPreview(binding);}
   }
-  suspendPreviews(){this.previewsPaused=true;this.clearPreviews();this.previews?.invalidate();this.updatePermissionSummary();}
+  // keepShown pauses new loads for a save while thumbnails already on screen stay.
+  suspendPreviews({keepShown=false}={}){
+    this.previewsPaused=true;
+    if(keepShown){for(const binding of this.previewBindings)if(!binding.handle)this.cancelPreview(binding);}
+    else{this.clearPreviews();this.previews?.invalidate();}
+    this.updatePermissionSummary();
+  }
   resumePreviews(){
     this.previewsPaused=false;this.render();
     if($('image-preview').open&&this.viewerURL)this.showViewer(this.viewerURL);
@@ -272,7 +281,7 @@ export class Gallery {
   bindPreview(item,container,kind,button,details){
     let host;try{host=previewHost(item.url);}catch{}
     const binding={item,container,kind,button,details,host,visible:kind==='viewer'||!this.previewObserver,generation:0,pending:false,requesting:false,needsPermission:false,handle:null,controller:null};
-    this.previewBindings.add(binding);container.replaceChildren(node('span','preview-error',host?'プレビューを読み込みます…':'この画像はプレビューに対応していません。'));
+    this.previewBindings.add(binding);container.replaceChildren(node('span','preview-error',this.waitingText(host)));
     if(button){
       button.replaceChildren(node('span','',host?'再試行':'プレビュー非対応'));
       button.setAttribute('aria-label',host?`${host.label} のプレビューを再試行`:'この画像はプレビューできません');
