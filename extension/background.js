@@ -5,7 +5,7 @@ import { pruneDirectories } from './directory-store.js';
 import { extensionForMime } from './image-format.js';
 import { sessionDefaults, minimizeSessionPrivacy, needsSessionPrivacyMigration, actualFilenameBasename, selectableItems, applyUIPatch, applyJobCompletions, assertSessionBudget, serializedBytes, CANDIDATE_BYTE_LIMIT, SESSION_BYTE_LIMIT } from './session-state.js';
 import {MEDIA_LIMITS, MEDIA_POLICY_VERSION} from './media-limits.js';
-import {createTransferBudget, reserveTransferAttempt, recordTransferBytes, settleTransferAttempt, transferBudgetRemaining, transferOutputBudgetRemaining} from './transfer-budget.js';
+import {createTransferBudget, reserveTransferAttempt, settleTransferAttempt, transferBudgetRemaining, transferOutputBudgetRemaining} from './transfer-budget.js';
 import {createImageResourceCoordinator} from './image-decoder.js';
 const KIND = 'images';
 const PREFIX = 'workspace:';
@@ -15,6 +15,10 @@ const FILENAME_DECISION_TTL = 5 * 60 * 1000;
 const RECOVERY_ALARM = 'imagecrate-pending-downloads';
 const SCAN_TIMEOUT = 5000;
 const workerInstance = crypto.randomUUID();
+// download() calls this worker is still waiting on, and those the user gave up.
+const awaitingAcceptance = new Set();
+const abandonedSubmissions = new Set();
+const ABANDONED_ERROR = '保存結果を確認できないため打ち切りました。ダウンロードフォルダを確認してから再試行してください。';
 const scanFlights = new Map();
 const SOURCE_FLIGHTS_KEY = 'imagecrate.sourceFlights.v1';
 let operations = Promise.resolve();
@@ -94,13 +98,20 @@ const serial = task => {
   });
   operations = next.catch(() => {});return next;
 };
+// History only drives the per-image status. A data: URL is the image itself, so
+// keep it only while that image is still a candidate (which is already bounded).
+function historyEntries(state,jobs) {
+  const listed=new Set(selectableItems(state).map(item=>item.url));
+  return jobs.filter(job=>!job.url?.startsWith('data:')||listed.has(job.url)).slice(-500)
+    .map(({submission,downloadBinding,transfer,resourceLease,...entry})=>entry);
+}
 const save = async (state, extra = {}) => {
   const candidate=sessionDefaults(state);
   applyJobCompletions(candidate);
   if(!candidate.closed) {
     const latest=new Map((candidate.history || []).map(job=>[job.url,job]));
-    for(const job of candidate.jobs) latest.set(job.url,{...job});
-    candidate.history=[...latest.values()].slice(-500);
+    for(const job of candidate.jobs) latest.set(job.url,job);
+    candidate.history=historyEntries(candidate,[...latest.values()]);
   }
   candidate.revision++;
   await assertSessionBudget(candidate,await all());
@@ -351,193 +362,91 @@ function usedDownloadIds(states,owner,job) {
   return new Set(states.flatMap(state=>[...(state.jobs || []),...(state.history || [])]
     .filter(other=>hasDownloadId(other) && !(state.id === owner.id && other.id === job.id)).map(other=>other.downloadId)));
 }
-const byteCount=value=>Number.isSafeInteger(value)&&value>=0;
-function nativeBudget(state) {
-  const budget=state.batch?.transferBudget;
-  try {if(budget?.version===MEDIA_POLICY_VERSION){transferBudgetRemaining(budget);return budget;}} catch {}
-  return null;
-}
-function reserveNativeTransfer(state,job) {
-  const budget=requireTransferBudget(state);
-  if(state.batch.nativeLegacy)throw new Error('以前の保存の受信量を確認できません。新しい保存として準備してください。');
-  if(state.batch.nativeClockInvalid)throw new Error('時計の変更により今回の保存期限を確認できません。新しい保存として準備してください。');
-  const maxBytes=Math.min(MEDIA_LIMITS.original.maxBytes,transferBudgetRemaining(budget),transferOutputBudgetRemaining(budget));
-  if(!maxBytes)throw new Error('今回の保存の容量予算を使い切りました。新しい保存として準備してください。');
-  const startedAt=Date.now();
-  state.batch.transferBudget=reserveTransferAttempt(budget,{attemptId:job.id,logicalJobId:job.logicalJobId,maxBytes,maxOutputBytes:maxBytes,now:startedAt});
-  job.transfer={maxBytes,maxOutputBytes:maxBytes,startedAt,deadline:Math.min(budget.deadline,startedAt+MEDIA_LIMITS.original.timeoutMs)};
-  job.nativeObservation={startedAt,deadline:job.transfer.deadline,lastObservedAt:startedAt,lastProgressAt:startedAt,
-    bytesReceived:0,outputBytes:0,knownTotalBytes:0,bytesKnown:false,outputKnown:false};
-}
-function nativeUnknown(state,job,reason) {
-  if(managed(state))return;
-  const attempt=transferAttempt(state,job);
-  if(nativeBudget(state)&&attempt?.status==='reserved') {
-    state.batch.transferBudget=settleTransferAttempt(state.batch.transferBudget,{attemptId:job.id,outcome:'unknown'});
-  }
-  job.transfer={...job.transfer,usageUnknown:true,outputUnknown:true};
+function markUnknown(job,reason) {
   job.status='in_progress';job.outcomeUnknown=true;delete job.chromeOutcomeKnown;
   job.error=reason;
 }
-function nativeTotals(state) {
-  const budget=nativeBudget(state);
-  let input=budget?.consumedBytes||0,output=budget?.outputBytes||0;
-  for(const job of state.jobs)if(!transferAttempt(state,job)||transferAttempt(state,job).status==='reserved') {
-    input+=job.nativeObservation?.bytesReceived||0;output+=job.nativeObservation?.outputBytes||0;
-  }
-  return {input,output};
+// Only a user's Stop, or a closed workspace nobody can press it in, gives up on a
+// result Chrome cannot confirm. This never claims that the file is absent.
+function abandonUnknown(job) {
+  const token=job.submission?.token??job.downloadBinding?.token;
+  if(token&&awaitingAcceptance.has(token))abandonedSubmissions.add(token);
+  forgetSubmission(job.id);
+  job.status='interrupted';job.chromeOutcomeKnown=true;job.error=ABANDONED_ERROR;
+  for(const key of ['submission','outcomeUnknown','acceptanceConflict','ownershipMismatch','cancelRequested','cancelReason'])delete job[key];
 }
-function accountNativeObservation(state,job) {
-  const budget=nativeBudget(state),attempt=transferAttempt(state,job),observation=job.nativeObservation;
-  if(!budget||!attempt)return;
-  if(attempt.status==='reserved') {
-    state.batch.transferBudget=recordTransferBytes(budget,{attemptId:job.id,bytesReceived:observation.bytesReceived});return;
-  }
-  // Unknown acceptance is already charged at the full allowance. Later
-  // observations can add overshoot; they can never refund that charge.
-  const chargedBytes=Math.max(attempt.chargedBytes||0,observation.bytesReceived);
-  const chargedOutputBytes=Math.max(attempt.chargedOutputBytes||0,observation.outputBytes);
-  state.batch.transferBudget={...budget,consumedBytes:budget.consumedBytes+chargedBytes-(attempt.chargedBytes||0),
-    outputBytes:budget.outputBytes+chargedOutputBytes-(attempt.chargedOutputBytes||0),attempts:{...budget.attempts,[job.id]:{
-      ...attempt,bytesReceived:Math.max(attempt.bytesReceived,observation.bytesReceived),
-      outputBytes:Math.max(attempt.outputBytes||0,observation.outputBytes),chargedBytes,chargedOutputBytes}}};
-}
-function observeNativeDownload(state,job,item) {
-  const now=Date.now();
-  if(!job.nativeObservation) {
-    const when=Number.isFinite(job.transfer?.startedAt)?job.transfer.startedAt:Date.parse(item.startTime);
-    const startedAt=Number.isFinite(when)&&when>=0?when:null;
-    job.nativeObservation={startedAt,deadline:job.transfer?.deadline??(startedAt===null?now:startedAt+MEDIA_LIMITS.original.timeoutMs),
-      lastObservedAt:now,lastProgressAt:startedAt??now,bytesReceived:0,outputBytes:0,knownTotalBytes:0,bytesKnown:false,outputKnown:false};
-    if(!transferAttempt(state,job)&&state.batch)state.batch.nativeLegacy=true;
-  }
-  const observation=job.nativeObservation;
-  const clockReversed=now<observation.lastObservedAt||observation.startedAt!==null&&now<observation.startedAt;
-  observation.lastObservedAt=Math.max(observation.lastObservedAt,now);
-  if(byteCount(item.bytesReceived)) {
-    if(item.bytesReceived>observation.bytesReceived&&!clockReversed)observation.lastProgressAt=now;
-    observation.bytesReceived=Math.max(observation.bytesReceived,item.bytesReceived);observation.bytesKnown=true;
-    observation.outputBytes=Math.max(observation.outputBytes,item.bytesReceived);observation.outputKnown=true;
-  }
-  if(byteCount(item.fileSize)){observation.outputBytes=Math.max(observation.outputBytes,item.fileSize);observation.outputKnown=true;}
-  if(byteCount(item.totalBytes))observation.knownTotalBytes=Math.max(observation.knownTotalBytes,item.totalBytes);
-  accountNativeObservation(state,job);
-  const budget=nativeBudget(state),totals=nativeTotals(state);
-  const maxBytes=job.transfer?.maxBytes??MEDIA_LIMITS.original.maxBytes;
-  const maxOutput=job.transfer?.maxOutputBytes??MEDIA_LIMITS.original.maxBytes;
-  if(clockReversed){if(state.batch)state.batch.nativeClockInvalid=true;return '時計が戻ったため保存の期限を確認できません。安全のため停止します。';}
-  if(observation.startedAt===null)return '保存の開始時刻を確認できません。安全のため停止します。';
-  if(now>=observation.deadline||budget&&now>=budget.deadline)return '保存の制限時間を超えたため停止します。';
-  if(observation.bytesReceived>maxBytes||observation.knownTotalBytes>maxBytes||observation.outputBytes>maxOutput)return '画像の観測容量が保存の上限を超えたため停止します。';
-  if(totals.input>(budget?.maxBytes??MEDIA_LIMITS.batch.maxBytes)||totals.output>(budget?.maxOutputBytes??MEDIA_LIMITS.batch.maxOutputBytes))return '今回の保存の観測容量が上限を超えたため停止します。';
-  if(now-observation.lastProgressAt>=MEDIA_LIMITS.idleTimeoutMs)return '30秒間受信が進まなかったため保存を停止します。';
-  return '';
-}
-function settleNativeTransfer(state,job) {
-  if(managed(state)||!job.chromeOutcomeKnown||!['complete','interrupted'].includes(job.status))return;
-  const attempt=transferAttempt(state,job),observation=job.nativeObservation;
-  if(nativeBudget(state)&&attempt?.status==='reserved') {
-    const usageUnknown=!observation?.bytesKnown;
-    const outputUnknown=!observation?.outputKnown;
-    state.batch.transferBudget=settleTransferAttempt(state.batch.transferBudget,{attemptId:job.id,
-      bytesReceived:usageUnknown?undefined:observation.bytesReceived,outcome:job.status,
-      outputBytes:observation?.outputBytes||0,outputUnknown});
-    job.transfer={...job.transfer,settledAt:Date.now(),usageUnknown,outputUnknown};
-  }
-  knownTransferOutcome(state,job,job.status);delete job.outcomeUnknown;
-}
-function settleNativeFailure(state,job) {
-  if(managed(state))return;
-  const attempt=transferAttempt(state,job);
-  if(nativeBudget(state)&&attempt?.status==='reserved') {
-    state.batch.transferBudget=settleTransferAttempt(state.batch.transferBudget,{attemptId:job.id,
-      bytesReceived:job.nativeObservation?.bytesReceived||0,outcome:'interrupted',outputBytes:job.nativeObservation?.outputBytes||0});
-  }
-  knownTransferOutcome(state,job,'interrupted');
+function unverifiable(state,job,reason) {
+  if(state.closed)abandonUnknown(job);
+  else markUnknown(job,`${reason}「停止」を押すと打ち切れます。`);
 }
 async function refreshJob(job,state) {
+  if (!['queued','in_progress'].includes(job.status)) return;
   if(job.acceptanceConflict) {
-    nativeUnknown(state,job,'保存受付のIDが一致しません。Chromeの履歴を確認してください。自動再送と取消は行いません。');
-    job.status='in_progress';job.outcomeUnknown=true;return;
+    unverifiable(state,job,'保存受付のIDが一致しません。Chromeの履歴を確認してください。自動再送と取消は行いません。');
+    return;
   }
   if (!hasDownloadId(job) && job.submission) {
     const startedAt=job.submission.startedAt;
-    let recent=[];
-    if (Number.isFinite(startedAt)) {
+    let recent=Number.isFinite(startedAt) ? null : [];
+    if (!recent) {
       try { recent=await chrome.downloads.search({startedAfter:new Date(startedAt).toISOString()}); } catch {}
     }
     const usedIds=usedDownloadIds(await all(),state,job);
-    const matches=recent.filter(item=>submissionMatches(job,item,usedIds));
+    const matches=(recent || []).filter(item=>submissionMatches(job,item,usedIds));
     if (matches.length === 1) {
-      job.downloadId=matches[0].id;job.downloadBinding={id:job.downloadId,...job.submission};
+      job.downloadId=matches[0].id;job.downloadBinding=binding(job,job.downloadId,job.submission);
       delete job.submission;delete job.error;
     }
     else if (!Number.isFinite(startedAt) || Date.now()-startedAt >= SUBMISSION_TIMEOUT) {
       // Missing acceptance is never proof that Chrome stopped. Retain matching
       // evidence and cancel only after an owned ID has actually been found.
-      job.status='in_progress';job.outcomeUnknown=true;delete job.chromeOutcomeKnown;
-      job.error='Chromeの保存受付と結果を確認できません。照合が終わるまで再試行できません。';
-      nativeUnknown(state,job,job.error);
-      if(!job.cancelRequested){job.cancelRequested=true;job.cancelReason='保存受付を確認できないため、確認でき次第停止します。';await save(state);}
+      if(!recent) { markUnknown(job,'Chromeの保存受付と結果を確認できません。「停止」を押すと打ち切れます。'); return; }
+      unverifiable(state,job,'Chromeの保存受付と結果を確認できません。');
+      if(job.submission&&!job.cancelRequested){job.cancelRequested=true;job.cancelReason='保存受付を確認できないため、確認でき次第停止します。';await save(state);}
       return;
     } else { job.status='in_progress'; job.error='Chromeで保存の開始を確認しています。30秒以内に確認できない場合は中断として表示します。'; return; }
   }
-  if (!hasDownloadId(job) || !['queued','in_progress'].includes(job.status)) return;
-  const [item] = await chrome.downloads.search({id:job.downloadId});
-  if(!item) {
-    nativeUnknown(state,job,'Chromeのダウンロード履歴から保存結果を照合しています。確定するまで再試行できません。');
-    applyChromeDownload(job,item,state);return;
-  }
+  if (!hasDownloadId(job)) return;
+  const search=async()=>{try{return await chrome.downloads.search({id:job.downloadId});}catch{return null;}};
+  const lookupFailed='Chromeの保存結果を照会できません。「停止」を押すと打ち切れます。';
+  const found=await search();
+  if(!found) { markUnknown(job,lookupFailed); return; }
+  const [item]=found;
+  if(!item) { unverifiable(state,job,'Chromeのダウンロード履歴に保存結果がありません。'); return; }
+  const url=job.downloadBinding?.url||job.url;
   const owned=value=>value&&(value.id===undefined||value.id===job.downloadId)
     &&(!value.byExtensionId||value.byExtensionId===chrome.runtime.id)
-    &&(!(job.downloadBinding?.url||job.url)||!value.url||value.url===(job.downloadBinding?.url||job.url));
-  if(!owned(item)||job.acceptanceConflict) {
-    nativeUnknown(state,job,'保存IDの所有者を確認できません。他のダウンロードを変更せず照合を待っています。');
-    job.status='in_progress';job.outcomeUnknown=true;job.ownershipMismatch=true;delete job.chromeOutcomeKnown;return;
+    &&(!url||!value.url||value.url===url);
+  if(!owned(item)) {
+    job.ownershipMismatch=true;
+    unverifiable(state,job,'保存IDの所有者を確認できません。他のダウンロードは変更しません。');return;
   }
   delete job.ownershipMismatch;
-  const limitReason=managed(state)?'':observeNativeDownload(state,job,item);
   applyChromeDownload(job,item,state);
-  settleNativeTransfer(state,job);
-  if(limitReason) {
-    job.nativeLimitExceeded=limitReason;
-    if(job.status==='in_progress'&&!job.cancelRequested) {
-      job.cancelRequested=true;job.cancelReason=limitReason;
-      await save(state); // Persist the exact owned cancellation intent first.
-    }
-  }
   if (job.cancelRequested && job.status === 'in_progress') {
     try { await chrome.downloads.cancel(job.downloadId); } catch {}
     // Cancellation races completion and can settle asynchronously. Keep the
     // durable intent until Chrome reports the real terminal state.
-    const [current]=await chrome.downloads.search({id:job.downloadId});
-    if(!owned(current)) {
-      nativeUnknown(state,job,'保存結果を確認できません。Chromeの照合が終わるまで再試行できません。');
-      job.status='in_progress';job.outcomeUnknown=true;delete job.chromeOutcomeKnown;return;
-    }
-    if(!managed(state))observeNativeDownload(state,job,current);
-    applyChromeDownload(job,current,state);
-    settleNativeTransfer(state,job);
+    const current=await search();
+    if(!current) { markUnknown(job,lookupFailed); return; }
+    if(!owned(current[0])) { unverifiable(state,job,'保存結果を確認できません。');return; }
+    applyChromeDownload(job,current[0],state);
     if (job.status === 'interrupted') job.error=job.cancelReason || '停止しました。';
   }
 }
 function applyChromeDownload(job,item,state) {
-  if (!item) {
-    job.status='in_progress';job.outcomeUnknown=true;
-    job.error='Chromeのダウンロード履歴から保存結果を照合しています。確定するまで再試行できません。';
-    delete job.chromeOutcomeKnown;
-    return;
-  }
-  job.bytesReceived = !managed(state)&&job.nativeObservation ? job.nativeObservation.bytesReceived : item.bytesReceived;
-  job.totalBytes = !managed(state)&&job.nativeObservation ? job.nativeObservation.knownTotalBytes||item.totalBytes : item.totalBytes;
+  job.bytesReceived = item.bytesReceived;
+  job.totalBytes = item.totalBytes;
   if (item.filename) job.actualFilename = actualFilenameBasename(item.filename);
   if (item.mime) { job.mime=item.mime; job.typeKnown=Boolean(extensionForMime(item.mime)); }
   job.status = item.state;
   job.chromeOutcomeKnown=['complete','interrupted'].includes(item.state);
   if (item.error) job.error = item.error;
+  else if (!job.cancelRequested) delete job.error;
   if (item.state === 'complete' && /^(text\/html|application\/(json|xml))/i.test(item.mime || '')) {
     job.status='interrupted'; job.error='メディアではない応答が保存されました。サイトの認証・制限を確認してください。';
   }
+  if (!managed(state)) delete job.outcomeUnknown;
   recoverKnownChromeTransfer(state,job);
 }
 // onDeterminingFilename can fire before download() resolves. It must never wait
@@ -548,7 +457,12 @@ function forgetSubmission(id) {
   if (entry) clearTimeout(entry.timer);
   submissions.delete(id);
 }
+// A data: URL already lives in job.url; storing it twice would double its size.
+function binding(job,id,{url,...submission},extra) {
+  return {id,...submission,...(url===job.url?{}:{url}),...extra};
+}
 async function submitDownload(state,job,url) {
+  if (!chrome.downloads?.download) throw new Error('このブラウザ環境ではダウンロードAPIを利用できません。ZIP保存をご利用ください。');
   job.status='in_progress';
   job.submission={token:crypto.randomUUID(),url,filename:job.filename,startedAt:Date.now()};
   try {await save(state);} catch(error) {
@@ -563,22 +477,26 @@ async function submitDownload(state,job,url) {
   entry.timer?.unref?.();
   submissions.set(job.id,entry);
   const bind=(current,id,apiAccepted=true)=>{
-    current.downloadId=id;current.downloadBinding={id,...submission,apiAccepted};
+    current.downloadId=id;current.downloadBinding=binding(current,id,submission,{apiAccepted});
     delete current.submission;
   };
-  const conflict=(current,owner,apiId,eventId)=>{
+  const conflict=(current,apiId,eventId)=>{
     current.submission={...submission,apiAcceptedId:apiId,eventAcceptedId:eventId};
-    current.acceptanceConflict=true;current.status='in_progress';current.outcomeUnknown=true;
-    nativeUnknown(owner,current,'保存受付のIDが一致しません。Chromeの履歴を確認してください。自動再送と取消は行いません。');
+    current.acceptanceConflict=true;
+    markUnknown(current,'保存受付のIDが一致しません。Chromeの履歴を確認してください。自動再送と取消は行いません。「停止」を押すと打ち切れます。');
     forgetSubmission(current.id);
   };
   const late=({id,error})=>serial(async()=>{
+    if(abandonedSubmissions.delete(submission.token)) {
+      if(validDownloadId(id))await chrome.downloads.cancel(id).catch(()=>{});
+      return;
+    }
     const current=await load(state.id),owned=current?.jobs.find(item=>item.id===job.id);
     if(!owned||(owned.submission?.token!==submission.token&&owned.downloadBinding?.token!==submission.token))return;
     const accepted=id??entry.acceptedEventId??owned.downloadId;
     if(accepted!==null&&accepted!==undefined) {
       if(hasDownloadId(owned)&&owned.downloadId!==accepted||usedDownloadIds(await all(),current,owned).has(accepted)) {
-        conflict(owned,current,accepted,owned.downloadId??entry.acceptedEventId);
+        conflict(owned,accepted,owned.downloadId??entry.acceptedEventId);
         await save(current);return;
       }
       if(owned.downloadId===accepted&&owned.chromeOutcomeKnown&&['complete','interrupted'].includes(owned.status)) {
@@ -590,28 +508,20 @@ async function submitDownload(state,job,url) {
       if(!owned.chromeOutcomeKnown)owned.status='in_progress';
       if(entry.timedOut) {
         owned.cancelRequested=true;owned.cancelReason='保存受付の応答を確認できなかったため停止します。';
-        nativeUnknown(current,owned,owned.cancelReason);
       }
       await save(current);await pump(current);
     } else {
       // An actual API rejection without any acceptance evidence is retryable.
-      // A previously unknown reservation remains conservatively charged.
       delete owned.submission;owned.status='interrupted';delete owned.outcomeUnknown;
-      owned.error=publicError(error);settleNativeFailure(current,owned);
+      owned.error=publicError(error);
       await pump(current);
     }
   }).catch(()=>{});
-  if (!chrome.downloads?.download) {
-    owned.status = 'failed';
-    owned.error = 'このブラウザ環境ではダウンロードAPIを利用できません。ZIP保存をご利用ください。';
-    settleNativeFailure(current, owned);
-    await pump(current);
-    return;
-  }
+  awaitingAcceptance.add(submission.token);
   const accepting=Promise.resolve().then(()=>chrome.downloads.download({url,filename:job.filename,conflictAction:'uniquify',saveAs:false}))
     .then(id=>{entry.downloadId=id;entry.apiAcceptedId=id;if(entry.timedOut)void late({id});return id;},error=>{
       if(entry.timedOut)void late({error});throw error;
-    });
+    }).finally(()=>awaitingAcceptance.delete(submission.token));
   accepting.catch(()=>{});
   let timer;
   try {
@@ -621,22 +531,21 @@ async function submitDownload(state,job,url) {
     if(result.unknown||!Number.isSafeInteger(result.id)||result.id<0) {
       entry.timedOut=true;
       if(entry.acceptedEventId!==null&&entry.downloadId!==null&&entry.acceptedEventId!==entry.downloadId) {
-        conflict(job,state,entry.downloadId,entry.acceptedEventId);await save(state);return undefined;
+        conflict(job,entry.downloadId,entry.acceptedEventId);await save(state);return undefined;
       }
       if(validDownloadId(entry.downloadId))bind(job,entry.downloadId,entry.apiAcceptedId===entry.downloadId);
       else if(entry.acceptedEventId!==null)bind(job,entry.acceptedEventId,false);
       else job.submission={...submission,apiPending:true};
-      job.status='in_progress';job.outcomeUnknown=true;
       job.cancelRequested=true;job.cancelReason='保存受付の応答を確認できなかったため、確認でき次第停止します。';
-      nativeUnknown(state,job,job.cancelReason);await save(state);return job.downloadId;
+      markUnknown(job,`${job.cancelReason}「停止」を押すと打ち切れます。`);await save(state);return job.downloadId;
     }
     // Chrome may resolve this API before dispatching its filename event. Keep
     // the accepted ID even while the surrounding save() still has an old clone.
     if(entry.acceptedEventId!==null&&entry.acceptedEventId!==result.id) {
-      conflict(job,state,result.id,entry.acceptedEventId);await save(state);return undefined;
+      conflict(job,result.id,entry.acceptedEventId);await save(state);return undefined;
     }
     if(usedDownloadIds(await all(),state,job).has(result.id)) {
-      conflict(job,state,result.id,'already-owned');await save(state);return undefined;
+      conflict(job,result.id,'already-owned');await save(state);return undefined;
     }
     bind(job,result.id);return result.id;
   } catch (error) {
@@ -728,22 +637,14 @@ async function pump(state) {
   if (!state.jobs.some(j=>j.status === 'in_progress')) {
     for (const job of state.jobs.filter(j=>j.status === 'queued')) {
       try {
-        reserveNativeTransfer(state,job);
         job.downloadId = await submitDownload(state,job,job.url);
         job.status='in_progress'; await save(state); await refreshJob(job,state);
         if (job.status === 'in_progress') break;
       } catch (error) {
-        if(hasDownloadId(job)||job.submission||job.acceptanceConflict) {
-          if(job.chromeOutcomeKnown&&['complete','interrupted'].includes(job.status))settleNativeTransfer(state,job);
-          else {
-            nativeUnknown(state,job,'保存受付後の結果を確認できません。Chromeの照合が終わるまで再試行できません。');
-            job.cancelRequested=true;job.cancelReason='保存受付後の結果を確認できないため、確認でき次第停止します。';
-          }
-          // A query/storage failure after acceptance is never an API rejection
-          // and cannot authorize another native start in this pump.
-          break;
-        }
-        job.status='interrupted';job.error=publicError(error);settleNativeFailure(state,job);
+        // A query/storage failure after acceptance is never an API rejection
+        // and cannot authorize another native start in this pump.
+        if(hasDownloadId(job)||job.submission||job.acceptanceConflict) break;
+        job.status='interrupted';job.error=publicError(error);
       }
     }
   }
@@ -758,7 +659,7 @@ async function stopJobs(state, reason) {
   for (const job of unfinished) {
     if (hasDownloadId(job) || job.submission) {
       await refreshJob(job,state);
-      if (!hasDownloadId(job) && job.submission) job.error='停止を受け付けました。Chromeで保存開始を確認でき次第停止します。30秒以内の照合が終わるまで再試行できません。';
+      if (!hasDownloadId(job) && job.submission) job.error=`停止を受け付けました。Chromeで保存開始を確認でき次第停止します。30秒以内の照合が終わるまで再試行できません。${job.outcomeUnknown?'もう一度「停止」を押すと打ち切れます。':''}`;
     } else { job.status='interrupted'; job.error=reason; }
   }
 }
@@ -959,8 +860,9 @@ chrome.runtime.onMessage.addListener((message,sender,respond) => {
         if (!items.length) throw new Error('保存する対象を選んでください。');
         const settings = saveSettings(message.settings || state.saveSettings, state.title);
         if (settings.destination === 'directory' && !settings.directoryName) throw new Error('保存先フォルダを選んでください。');
+        // Chrome receives original files itself; only workspace transfers are budgeted.
         state.batch = {...settings,id:crypto.randomUUID(),owner:message.instance,
-          transferBudget:createTransferBudget(),...(sourceBatchId ? {sourceBatchId} : {})};
+          ...(requiresWorkspace(settings) ? {transferBudget:createTransferBudget()} : {}),...(sourceBatchId ? {sourceBatchId} : {})};
         state.ui={...state.ui,saveScope:'selection',failedBatchId:null};
         state.jobs = items.map((item,i)=>({id:crypto.randomUUID(),logicalJobId:crypto.randomUUID(),url:item.url,status:'queued',completionApplied:false,filename:['directory','zip'].includes(settings.destination) ? downloadName(item,settings.folderName,i,KIND,settings.format).split('/').pop() : downloadName(item,settings.folderName,i,KIND,settings.format)}));
         if (managed(state)) { await save(state); return state; }
@@ -1045,16 +947,17 @@ chrome.runtime.onMessage.addListener((message,sender,respond) => {
       }
       case 'cancel': {
         if (managed(state) && state.batch.owner !== message.instance) throw new Error('この保存処理は別の作業ページに引き継がれました。');
+        // Stop on an already unconfirmed result is the way out of it.
+        const unconfirmed=state.jobs.filter(job=>job.outcomeUnknown&&['queued','in_progress'].includes(job.status));
         await stopJobs(state,'停止しました。');
+        for(const job of unconfirmed)if(job.outcomeUnknown&&job.status==='in_progress')abandonUnknown(job);
         await save(state); return state;
       }
       case 'retry': {
         if(active(state)) throw new Error('保存処理中です。');
         if(managed(state) && state.batch.owner !== message.instance) throw new Error('この保存処理は別の作業ページに引き継がれました。');
-        if (managed(state)||state.jobs.some(job=>job.status==='interrupted')) {
+        if (managed(state)) {
           const budget=requireTransferBudget(state);
-          if(!managed(state)&&state.batch.nativeLegacy)throw new Error('以前の保存の受信量を確認できません。新しい保存として準備してください。');
-          if(!managed(state)&&state.batch.nativeClockInvalid)throw new Error('時計の変更により今回の保存期限を確認できません。新しい保存として準備してください。');
           if (Date.now() >= budget.deadline) throw new Error('今回の保存の制限時間を超えました。新しい保存として準備してください。');
           if (!transferBudgetRemaining(budget)) throw new Error('今回の保存の容量予算を使い切りました。新しい保存として準備してください。');
           if (!transferOutputBudgetRemaining(budget)) throw new Error('今回の保存の出力容量予算を使い切りました。新しい保存として準備してください。');
@@ -1063,7 +966,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond) => {
             if ((Object.hasOwn(budget.logicalAttempts,job.logicalJobId) ? budget.logicalAttempts[job.logicalJobId] : 0) >= budget.maxAttempts) throw new Error('この画像の再試行回数の上限に達しました。新しい保存として準備してください。');
           }
         }
-        for(const job of state.jobs.filter(j=>j.status==='interrupted')) { job.id=crypto.randomUUID();job.status='queued';job.completionApplied=false;delete job.transfer;delete job.nativeObservation;delete job.downloadBinding;delete job.nativeLimitExceeded;delete job.acceptanceConflict;delete job.ownershipMismatch;delete job.chromeOutcomeKnown;delete job.bytesReceived;delete job.totalBytes; delete job.downloadId; delete job.error; delete job.cancelRequested; delete job.cancelReason; delete job.submission; }
+        for(const job of state.jobs.filter(j=>j.status==='interrupted')) { job.id=crypto.randomUUID();job.status='queued';job.completionApplied=false;delete job.transfer;delete job.downloadBinding;delete job.acceptanceConflict;delete job.ownershipMismatch;delete job.chromeOutcomeKnown;delete job.bytesReceived;delete job.totalBytes; delete job.downloadId; delete job.error; delete job.cancelRequested; delete job.cancelReason; delete job.submission; }
         if(managed(state)) {await save(state);return state;}
         return pump(state);
       }
