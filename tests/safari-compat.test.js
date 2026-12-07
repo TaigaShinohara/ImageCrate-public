@@ -105,6 +105,10 @@ test('workspace.js picks zip on mobile or without chrome.downloads', () => {
   assert.equal(defaultDestination({ navigator: mac, chrome: {} }), 'zip', 'macOS Safari has no downloads API');
   assert.equal(defaultDestination({ navigator: iphone, chrome: {} }), 'zip');
   assert.equal(defaultDestination({ navigator: android, chrome: downloads }), 'zip');
+  const touchPC = { maxTouchPoints: 10, userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' };
+  const ipad = { maxTouchPoints: 5, userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' };
+  assert.equal(defaultDestination({ navigator: touchPC, chrome: downloads }), 'downloads', 'a touch-screen PC is not a mobile device');
+  assert.equal(defaultDestination({ navigator: ipad, chrome: downloads }), 'zip', 'iPadOS reports a Macintosh with touch');
   assert.equal(defaultDestination({ navigator: mac, chrome: downloads, remembered: { destination: 'zip' } }), 'zip');
   assert.equal(defaultDestination({ navigator: iphone, chrome: {}, remembered: { destination: 'directory' }, directoryHandle: {} }), 'directory');
 });

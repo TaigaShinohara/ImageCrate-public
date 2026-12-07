@@ -1,3 +1,4 @@
+import {t} from './i18n.js';
 import { collect } from './collector.js';
 import { createPreviewStartup } from './preview-startup.js';
 import { allowedURL, mediaType, mergeItems, downloadName, summarizeJobs, publicError, saveSettings, requiresWorkspace, isDetectedImageFormat } from './utils.js';
@@ -190,7 +191,7 @@ export async function openWorkspace(tab) {
     }
     if ((await all()).filter(state=>!state.closed||active(state)).length >= 4) throw new Error('作業タブは4つまでです。使い終わった作業タブを閉じてください。');
     const id = crypto.randomUUID();
-    const state = {id, tabId:tab.id, url:tab.url || '', title:(tab.title || 'ページ').slice(0,160), items:[], jobs:[], notices:[], scanned:false};
+    const state = {id, tabId:tab.id, url:tab.url || '', title:(tab.title || t('ページ')).slice(0,160), items:[], jobs:[], notices:[], scanned:false};
     // Open inactive first so messages cannot arrive before the session is persisted.
     const manager = await chrome.tabs.create({url:chrome.runtime.getURL(`workspace.html?id=${id}`), active:false});
     state.workspaceTabId = manager.id;

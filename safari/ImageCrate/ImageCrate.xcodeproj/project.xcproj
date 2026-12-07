@@ -183,6 +183,18 @@
                 "ImageCrate Extension (macOS)/resources",
               ],
             }, {
+              "path": "../../../extension/i18n.js",
+              "target-membership": [
+                "ImageCrate Extension (iOS)/resources",
+                "ImageCrate Extension (macOS)/resources",
+              ],
+            }, {
+              "path": "../../../extension/messages-en.js",
+              "target-membership": [
+                "ImageCrate Extension (iOS)/resources",
+                "ImageCrate Extension (macOS)/resources",
+              ],
+            }, {
               "path": "../../../extension/utils.js",
               "target-membership": [
                 "ImageCrate Extension (iOS)/resources",

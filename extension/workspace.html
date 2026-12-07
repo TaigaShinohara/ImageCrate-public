@@ -40,8 +40,8 @@
           <li><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg><span>選んだ画像を保存</span></li>
         </ol>
         <p>元ページにある画像を探します。多いときは「続きの候補」へ進めます。元ページに画像を追加したら再スキャンしてください。</p>
-        <p>プレビューは、すでに許可した配信元と、開いたページと同じ配信元の画像を自動で表示します。別の配信元は、一覧上部のボタンを押したときだけ、その配信元へのアクセスをChromeに求めます。許可しなくても選択でき、元の形式ならChromeのダウンロード先へ保存できます。</p>
-        <p>保存先・画像をまとめるフォルダ名・保存形式は画面下の「変更」から指定できます。最初は元の形式のまま、Chromeのダウンロード先 / ImageCrate / ページ名に保存します。</p>
+        <p id="help-preview">プレビューは、すでに許可した配信元と、開いたページと同じ配信元の画像を自動で表示します。別の配信元は、一覧上部のボタンを押したときだけ、その配信元へのアクセスをChromeに求めます。許可しなくても選択でき、元の形式ならChromeのダウンロード先へ保存できます。</p>
+        <p id="help-save">保存先・画像をまとめるフォルダ名・保存形式は画面下の「変更」から指定できます。最初は元の形式のまま、Chromeのダウンロード先 / ImageCrate / ページ名に保存します。</p>
         <p>非表示にした選択画像も保存します。</p>
         <div class="help-actions"><button id="open-onboarding" data-testid="open-onboarding-button" class="secondary help-onboarding-btn" type="button">はじめてのガイドを開く</button></div>
       </div>
@@ -68,8 +68,8 @@
         <summary aria-controls="filter-panel" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#icon-filter"/></svg><span>絞り込み</span><span id="filter-count" class="filter-count" hidden></span><span class="chevron" aria-hidden="true"></span></summary>
         <div id="filter-panel" class="filter-panel disclosure-panel">
           <div class="ad-filter">
-            <label class="ad-filter-toggle"><input id="exclude-ad-like" type="checkbox" aria-describedby="ad-filter-help" checked><svg class="icon shield-icon" aria-hidden="true"><use href="#icon-shield"/></svg><span>広告らしい画像を除外</span></label>
-            <p id="ad-filter-help" class="filter-hint">バナー広告やトラッキングタグを除外し、元ページの漫画・コンテンツ画像を残します。</p>
+            <label class="ad-filter-toggle"><input id="exclude-ad-like" type="checkbox" aria-describedby="ad-filter-help"><svg class="icon shield-icon" aria-hidden="true"><use href="#icon-shield"/></svg><span>広告らしい画像を除外</span></label>
+            <p id="ad-filter-help" class="filter-hint">最初はオフです。オンにすると、短い辺が200px未満の画像、縦横比3倍以上の画像、多くのGIF、広告らしいURLを一覧から隠します。本文の画像が隠れることもあります。</p>
           </div>
           <div class="dimension-section" aria-label="寸法で絞り込み">
             <div class="dimension-axis-group">
@@ -192,7 +192,7 @@
     <p id="settings-description" class="settings-description">保存する場所・まとめるフォルダ名・保存形式を指定できます。</p>
     <fieldset class="destination-options">
       <legend>保存する場所</legend>
-      <label class="destination-option"><input id="destination-downloads" type="radio" name="destination" value="downloads" checked><span><strong>Chromeのダウンロード先</strong><span class="option-caption">ImageCrateフォルダの中に保存</span></span></label>
+      <label class="destination-option"><input id="destination-downloads" type="radio" name="destination" value="downloads" checked><span><strong>Chromeのダウンロード先</strong><span id="downloads-caption" class="option-caption">ImageCrateフォルダの中に保存</span></span></label>
       <label class="destination-option"><input id="destination-directory" type="radio" name="destination" value="directory"><span><strong>選択したフォルダ</strong><span id="chosen-directory" class="option-caption">まだ選択していません</span></span></label>
       <label class="destination-option"><input id="destination-zip" type="radio" name="destination" value="zip"><span><strong>ZIPファイルにまとめて保存</strong><span class="option-caption">1つのZIPファイルにまとめて保存・共有</span></span></label>
       <div class="directory-actions"><button id="choose-directory" data-testid="choose-directory-button" class="secondary" type="button">フォルダを選ぶ</button><button id="directory-reconnect" class="secondary" type="button" hidden>このフォルダへの保存を許可</button></div>
@@ -238,10 +238,9 @@
     <button id="onboarding-skip" class="quiet onboarding-nav-btn" type="button" aria-label="ガイドをスキップして始める">スキップ</button>
   </header>
   <div id="onboarding-stage" class="onboarding-stage">
-    <h2 id="onboarding-heading" class="onboarding-heading" tabindex="-1">欲しい画像だけ、ひとまとめ</h2>
-    <p id="onboarding-subtext" class="onboarding-subtext">ページの中の必要な画像を一括で手元に集めます。</p>
-    <div id="onboarding-visual" class="onboarding-visual" role="img" aria-label="散らばった3枚の画像カードが中央のボックスへ吸い込まれて整列する図"></div>
-    <p id="onboarding-praise" class="onboarding-praise" role="status" aria-live="polite" data-visible="false"></p>
+    <h2 id="onboarding-heading" class="onboarding-heading" tabindex="-1">Webページの画像を、選んで一括保存</h2>
+    <p id="onboarding-subtext" class="onboarding-subtext">外部サーバーを使わず、この端末の中で処理します。</p>
+    <div id="onboarding-visual" class="onboarding-visual" role="img" aria-label="散らばった3枚の画像が1つの箱にまとまる図"></div>
     <div id="onboarding-controls" class="onboarding-controls">
       <div id="onboarding-choices" class="onboarding-choices" hidden></div>
       <button id="onboarding-next" class="primary onboarding-next" type="button">次へ</button>

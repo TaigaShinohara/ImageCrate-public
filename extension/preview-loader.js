@@ -1,3 +1,4 @@
+import {t} from './i18n.js';
 import {allowedURL} from './utils.js';
 import {readMediaBlob,createMediaOperation} from './media-reader.js';
 import {inspectImage} from './image-metadata.js';
@@ -18,7 +19,7 @@ const matchesHost=(pattern,host)=>{
 };
 export function previewHost(value){
   if(typeof value!=='string'||value.length>131072)throw new Error('画像の取得先を確認できません。');
-  if(/^data:/i.test(value)){if(!allowedURL(value,'images'))throw new Error('この埋め込み画像のプレビューには対応していません。');return {key:'data:embedded',label:'ページに埋め込まれた画像',pattern:null,isEmbedded:true};}
+  if(/^data:/i.test(value)){if(!allowedURL(value,'images'))throw new Error('この埋め込み画像のプレビューには対応していません。');return {key:'data:embedded',label:t('ページに埋め込まれた画像'),pattern:null,isEmbedded:true};}
   let url;try{url=new URL(value);}catch{throw new Error('画像の取得先を確認できません。');}
   if(!['http:','https:'].includes(url.protocol)||url.username||url.password||!url.hostname||url.hostname.includes('*'))throw new Error('この取得先のプレビューには対応していません。');
   return {key:`${url.protocol}//${url.hostname}`,label:`${url.protocol}//${url.hostname}${url.port?`:${url.port}`:''}`,pattern:`${url.protocol}//${url.hostname}/*`,isEmbedded:false};
