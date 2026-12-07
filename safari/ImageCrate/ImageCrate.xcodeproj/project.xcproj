@@ -225,12 +225,6 @@
                 "ImageCrate Extension (macOS)/resources",
               ],
             }, {
-              "path": "../../../extension/zip-save.js",
-              "target-membership": [
-                "ImageCrate Extension (iOS)/resources",
-                "ImageCrate Extension (macOS)/resources",
-              ],
-            }, {
               "path": "../../../extension/zip-writer.js",
               "target-membership": [
                 "ImageCrate Extension (iOS)/resources",
