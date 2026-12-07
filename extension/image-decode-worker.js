@@ -21,7 +21,8 @@ export async function renderStaticImage(blob, expected, options={}, environment=
       context.globalAlpha=1;
     } else {
       if(typeof environment.createImageBitmap!=='function')throw new Error('このブラウザは安全な画像処理に対応していません。');
-      bitmap=await environment.createImageBitmap(blob,{imageOrientation:'from-image'});
+      const source=metadata.decodeRanges?new Blob(metadata.decodeRanges.map(range=>blob.slice(...range)),{type:metadata.mimeType}):blob;
+      bitmap=await environment.createImageBitmap(source,{imageOrientation:'from-image'});
       if(bitmap.width!==metadata.width||bitmap.height!==metadata.height)throw new Error('デコード寸法が一致しません。');
       context.drawImage(bitmap,0,0,width,height);bitmap.close();bitmap=null;
     }

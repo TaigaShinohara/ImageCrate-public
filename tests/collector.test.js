@@ -15,22 +15,16 @@ function* descendants(root) {
   for (const child of root.children || []) { yield child; yield* descendants(child); }
 }
 function documentFor(children, baseURI = 'https://example.test/gallery/') {
-  const observers = [], events = new Map();
+  const events = new Map();
   const eventMethods = () => ({
     addEventListener(type, listener) { const listeners = events.get(type) || new Set(); listeners.add(listener); events.set(type, listeners); },
     removeEventListener(type, listener) { events.get(type)?.delete(listener); },
   });
-  const doc = { nodeType: 9, children, baseURI, observers, events, ...eventMethods(),
+  const doc = { nodeType: 9, children, baseURI, events, ...eventMethods(),
     // A whole-document querySelectorAll would defeat bounded traversal.
     querySelectorAll() { throw new Error('collector must use TreeWalker'); },
     createTreeWalker(root) { const iterator = descendants(root); return { nextNode: () => iterator.next().value || null }; },
-    defaultView: { ...eventMethods(), getComputedStyle: node => ({ backgroundImage: node.background || 'none' }),
-      MutationObserver: class {
-        constructor(callback) { this.callback = callback; this.records = []; this.disconnected = false; observers.push(this); }
-        observe(root, options) { this.root = root; this.options = options; }
-        disconnect() { this.disconnected = true; this.root = null; this.records = []; }
-        takeRecords() { return this.records.splice(0); }
-      } },
+    defaultView: { ...eventMethods(), getComputedStyle: node => ({ backgroundImage: node.background || 'none' }), },
   };
   const attach = root => {
     for (const child of root.children || []) {
@@ -188,61 +182,75 @@ test('open shadow and same-origin frames remain in the continuation stack', () =
     assert.ok(urls.includes('https://example.test/gallery/shadow.png'));
     assert.ok(urls.includes('https://example.test/frame/frame.png'));
     assert.match(pages.flatMap(page => page.notices).join(), /別ドメイン/);
-    assert.ok(frame.contentDocument.observers.every(observer => observer.disconnected));
   });
 });
-test('DOM changes invalidate the continuation and never restart from the first element', () => {
+test('DOM changes between pages keep the continuation position', () => {
   const doc = documentFor(Array.from({ length: 502 }, (_, i) => img(`${i}.png`)));
   withDocument(doc, () => {
     const first = collect();
-    doc.observers[0].records.push({ type: 'attributes', attributeName: 'src', target: doc.children[501] });
+    doc.children[0].attributes.class = 'changed';
+    doc.children[501].attributes.src = 'replaced.png';
     const next = collect({ cursor: first.cursor });
-    assert.equal(next.invalidated, true);
-    assert.deepEqual(next.items, []);
-    assert.equal(next.hasMore, false);
-    assert.ok(doc.observers.every(observer => observer.disconnected));
-    assert.equal(collect().items[0].url, first.items[0].url, 'only an explicit restart scans from the beginning');
+    assert.equal(next.invalidated, undefined);
+    assert.deepEqual(next.items.map(item => item.url.split('/').pop()), ['500.png', 'replaced.png']);
   });
 });
-test('text-only clock replacements do not invalidate delivered or queued mutation records', () => {
-  for (const delivery of ['callback', 'queued']) {
-    const doc = documentFor(Array.from({ length: 501 }, (_, i) => img(`${i}.png`)));
-    withDocument(doc, () => {
-      const first = collect();
-      const records = [{ type: 'childList', addedNodes: [{ nodeType: 3, data: '12:01' }], removedNodes: [{ nodeType: 3, data: '12:00' }] }];
-      if (delivery === 'callback') doc.observers[0].callback(records);
-      else doc.observers[0].records.push(...records);
-      const next = collect({ cursor: first.cursor });
-      assert.equal(next.invalidated, undefined, delivery);
-      assert.equal(next.items.length, 1, delivery);
-      assert.ok(next.items[0].url.endsWith('/500.png'));
-    });
-  }
-});
-test('element child-list changes still invalidate continuation', () => {
-  const doc = documentFor(Array.from({ length: 501 }, (_, i) => img(`${i}.png`)));
+test('a walker stranded on a removed node restarts without repeating delivered candidates', () => {
+  const doc = documentFor(Array.from({ length: 502 }, (_, i) => img(`${i}.png`)));
+  let walker;
+  doc.createTreeWalker = root => walker = { currentNode: root,
+    nextNode() { const all = [...descendants(root)]; const next = all[all.indexOf(this.currentNode) + 1] || null; if (next) this.currentNode = next; return next; } };
   withDocument(doc, () => {
     const first = collect();
-    doc.observers[0].records.push({ type: 'childList', addedNodes: [element('img')], removedNodes: [] });
-    assert.equal(collect({ cursor: first.cursor }).invalidated, true);
+    walker.currentNode.isConnected = false;
+    doc.children.splice(doc.children.indexOf(walker.currentNode), 1);
+    const urls = chunks(collect({ cursor: first.cursor })).flatMap(page => page.items.map(item => item.url.split('/').pop()));
+    assert.deepEqual(urls, ['500.png', '501.png']);
   });
 });
-test('load and resize invalidate responsive source information', () => {
-  for (const type of ['load', 'resize']) {
-    const doc = documentFor(Array.from({ length: 501 }, (_, i) => img(`${i}.png`)));
-    withDocument(doc, () => {
-      const first = collect();
-      for (const listener of doc.events.get(type)) listener({ target: doc.children[0] });
-      assert.equal(collect({ cursor: first.cursor }).invalidated, true);
-    });
-  }
+test('a 300 image srcset page is delivered up to the candidate limit on the first call', () => {
+  const base = `https://cdn.example.test/${'d'.repeat(120)}/`;
+  const nodes = Array.from({ length: 300 }, (_, i) => element('img', { src: `${base}${i}.jpg`, srcset: [400, 800, 1200].map(w => `${base}${i}-${w}.jpg?sig=${'s'.repeat(80)} ${w}w`).join(', ') }));
+  withDocument(documentFor(nodes), () => {
+    const first = collect();
+    assert.equal(first.items.length, 500);
+    assert.equal(first.workLimited, undefined);
+  });
 });
-test('dispose releases observers, listeners and continuation references', () => {
+test('lazy sets, lazy backgrounds, posters, SVG images, linked originals and bare data SVG are collected', () => {
+  const nodes = [
+    element('img', { 'data-lazy-srcset': 'lazy-1.png 1x, lazy-2.png 2x' }),
+    element('div', { 'data-bg': 'bg.jpg' }), element('div', { 'data-background-image': 'url("bg-url.png")' }),
+    element('div', { 'data-bg': '#ffffff' }), element('div', { 'data-background': 'dark' }),
+    element('video', { poster: 'poster.jpg' }), element('image', { href: 'vector.png' }), element('image', { 'xlink:href': 'xlink.png' }),
+    element('a', { href: 'full.jpg?v=1' }, [img('thumb.jpg')]), element('a', { href: 'page.html' }, [img('thumb2.jpg')]),
+    element('a', { href: 'text-only.jpg' }),
+    img('data:image/svg+xml,%3Csvg%3E%3C/svg%3E'),
+  ];
+  withDocument(documentFor(nodes), () => {
+    const items = collect().items;
+    assert.deepEqual(items.map(item => item.url.replace('https://example.test/gallery/', '')),
+      ['lazy-1.png', 'lazy-2.png', 'bg.jpg', 'bg-url.png', 'poster.jpg', 'vector.png', 'xlink.png', 'full.jpg?v=1', 'thumb.jpg', 'thumb2.jpg', 'data:image/svg+xml,%3Csvg%3E%3C/svg%3E']);
+    const group = name => items.find(item => item.url.endsWith(name)).groupId;
+    assert.equal(group('full.jpg?v=1'), group('thumb.jpg'));
+  });
+});
+test('lazy loading placeholders are skipped only when a real source is declared', () => {
+  const pixel = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
+  const nodes = [
+    Object.assign(element('img', { src: pixel, 'data-src': 'real.jpg' }), { currentSrc: pixel }),
+    element('img', { src: '/img/placeholder.png', 'data-srcset': 'real-2.jpg 2x' }),
+    element('img', { src: 'spacer.gif' }),
+  ];
+  withDocument(documentFor(nodes), () => {
+    assert.deepEqual(collect().items.map(item => item.url.split('/').pop()), ['real.jpg', 'real-2.jpg', 'spacer.gif']);
+  });
+});
+test('dispose releases continuation references', () => {
   const doc = documentFor(Array.from({ length: 501 }, (_, i) => img(`${i}.png`)));
   withDocument(doc, () => {
     const first = collect();
     assert.equal(collect({ dispose: true, cursor: first.cursor }).disposed, true);
-    assert.ok(doc.observers.every(observer => observer.disconnected));
     assert.ok([...doc.events.values()].every(listeners => !listeners.size));
     assert.equal(collect({ cursor: first.cursor }).invalidated, true);
     assert.notEqual(collect().scanId, first.scanId);
@@ -267,7 +275,6 @@ test('the previous page can be replayed, including initial and terminal pages', 
     assert.deepEqual(collect({ cursor: first.retryCursor }), first);
     const last = collect({ cursor: first.cursor });
     assert.equal(last.hasMore, false);
-    assert.ok(doc.observers.every(observer => observer.disconnected), 'terminal page releases DOM references before replay');
     assert.deepEqual(collect({ cursor: first.cursor }), last);
     assert.deepEqual(collect({ cursor: last.retryCursor }), last);
     assert.equal(collect({ cursor: first.retryCursor }).invalidated, true, 'only one serialized page is kept');
@@ -306,8 +313,7 @@ test('data byte and long URL limits remain bounded while later HTTP candidates a
     assert.match(pages.flatMap(page => page.notices).join(), /埋め込み画像/);
     assert.match(pages.flatMap(page => page.notices).join(), /blob/);
     assert.ok(items.every(item => item.url.length <= 131072));
-    assert.ok(pages.some(page => page.workLimited));
-    assert.ok(pages.every(page => page.work.chars <= 131072));
+    assert.ok(pages.every(page => page.work.chars <= 4194304));
   });
 });
 test('the injected function runs from its serialized source without module bindings', () => {
@@ -408,7 +414,6 @@ test('scan attempt and character caps are cumulative terminal limits rather than
     assert.equal(pages.at(-1).work.scanAttempts, 5);
     assert.equal(pages.at(-1).cursor, null);
     assert.deepEqual(pages.flatMap(page => page.items), []);
-    assert.ok(document.observers.every(observer => observer.disconnected));
     assert.deepEqual(collect({ cursor: pages.at(-1).retryCursor }), pages.at(-1));
   });
   withDocument(documentFor([element('picture', {}, [element('source', { srcset: 'x'.repeat(500) })])]), () => {
@@ -427,7 +432,6 @@ test('the cumulative node cap releases DOM references without traversing remaini
     assert.equal(result.scanLimited, true);
     assert.equal(result.work.scanNodes, 3);
     assert.deepEqual(result.items, []);
-    assert.ok(document.observers.every(observer => observer.disconnected));
     assert.ok([...document.events.values()].every(listeners => !listeners.size));
   });
 });
@@ -446,34 +450,7 @@ test('elapsed-time slicing is cooperative and preserves its current parser posit
   });
 });
 
-test('mutation inspection bounds text-only record batches and NodeLists without copying them', () => {
-  for (const delivery of ['callback', 'queued']) {
-    for (const overflow of ['records', 'nodes']) {
-      const doc = documentFor(Array.from({ length: 501 }, (_, index) => img(`${index}.png`)));
-      withDocument(doc, () => {
-        const first = collect({ workLimits: { mutationRecords: 2, mutationNodes: 3 } });
-        const record = { type: 'childList', addedNodes: { length: 4, get 0() { throw new Error('oversized list must not be inspected or copied'); } }, removedNodes: [] };
-        const records = overflow === 'nodes' ? [record] : Array.from({ length: 3 }, () => ({ type: 'childList', addedNodes: [], removedNodes: [] }));
-        if (delivery === 'callback') doc.observers[0].callback(records);
-        else doc.observers[0].records.push(...records);
-        assert.equal(collect({ cursor: first.cursor }).invalidated, true, `${delivery}/${overflow}`);
-        assert.ok(doc.observers.every(observer => observer.disconnected));
-      });
-    }
-  }
-});
-
-test('queued mutations share one inspection budget across observed roots', () => {
-  const shadow = element('section'); shadow.shadowRoot = { nodeType: 11, children: [] };
-  const doc = documentFor([shadow, ...Array.from({ length: 501 }, (_, index) => img(`${index}.png`))]);
-  withDocument(doc, () => {
-    const first = collect({ workLimits: { mutationRecords: 3 } });
-    for (const observer of doc.observers) observer.records.push(...Array.from({ length: 2 }, () => ({ type: 'childList', addedNodes: [], removedNodes: [] })));
-    assert.equal(collect({ cursor: first.cursor }).invalidated, true);
-  });
-});
-
-test('document and root caps exclude excess traversal and cleanup every installed observer', () => {
+test('document and root caps exclude excess traversal and release every traversal reference', () => {
   const shadows = Array.from({ length: 3 }, (_, index) => {
     const node = element('section'); node.shadowRoot = { nodeType: 11, children: [img(`shadow${index}.png`)] }; return node;
   });
@@ -481,8 +458,6 @@ test('document and root caps exclude excess traversal and cleanup every installe
     const result = collect({ workLimits: { roots: 2 } });
     assert.deepEqual(result.items.map(item => item.url), ['https://example.test/gallery/shadow0.png', 'https://example.test/gallery/after.png']);
     assert.match(result.notices.join(), /DOMルート数/);
-    assert.equal(document.observers.length, 2);
-    assert.ok(document.observers.every(observer => observer.disconnected));
   });
   const frames = Array.from({ length: 3 }, (_, index) => {
     const frame = element('iframe'); frame.contentDocument = documentFor([img(`frame${index}.png`)]); return frame;
@@ -491,8 +466,6 @@ test('document and root caps exclude excess traversal and cleanup every installe
     const result = collect({ workLimits: { documents: 2 } });
     assert.deepEqual(result.items.map(item => item.url), ['https://example.test/gallery/frame0.png', 'https://example.test/gallery/after.png']);
     assert.match(result.notices.join(), /埋め込み文書数/);
-    assert.equal(frames[1].contentDocument.observers.length, 0);
-    assert.ok(frames[0].contentDocument.observers.every(observer => observer.disconnected));
   });
 });
 

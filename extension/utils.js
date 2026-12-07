@@ -54,7 +54,7 @@ export function allowedURL(value, kind) {
     const u = new URL(value);
     if (u.username || u.password) return false;
     if (u.protocol === 'http:' || u.protocol === 'https:') return !u.hostname.includes('*');
-    return kind === 'images' && /^data:image\/(png|jpe?g|gif|webp|avif|svg\+xml|bmp|x-icon);/i.test(value)
+    return kind === 'images' && /^data:image\/(png|jpe?g|gif|webp|avif|svg\+xml|bmp|x-icon)[;,]/i.test(value)
       && value.length <= 131072;
   } catch { return false; }
 }

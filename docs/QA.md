@@ -1,5 +1,11 @@
 # QA — v0.1
 
+## 画像の収集と解析の修正 — 2026-12-07
+
+- EXIFサムネイル・MPF・EOI後の余分なバイトを持つJPEG、iCCP / iTXtを持つPNGのプレビューと変換を受け付ける。続き取得は前の候補へ追記し、DOM変更で無効にしない。遅延属性・poster・SVG image・原寸リンクを収集する。WebPを書き出せないブラウザでは選択肢を出さない。
+- `npm test`・`npm run check`・`npm run test:browser`・`npm run test:ux`・`npm run test:security`: PASS。単体テストの全体実行で出た時間制限の失敗2件は、高負荷時のもので、単独の再実行ではPASS。
+- 合成データでの確認。実サイト、実カメラのJPEG、実Safariでの表示とWebP非表示は未確認（SafariのWebP非対応はMDN / caniuseの記載による）。
+
 ## 初回オンボーディング（mobile_onboarding スキル準拠） — 2026-11-16
 
 - 本人指示「オンボーディングスキルを使って実装して」を受け、13ページの初回オンボーディング（`extension/onboarding.js`, `extension/workspace.html`, `extension/workspace.css`, `docs/ONBOARDING.md`）を実装・検証。

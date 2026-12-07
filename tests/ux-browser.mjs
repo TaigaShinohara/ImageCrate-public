@@ -204,11 +204,12 @@ try {
   const selectedBefore = await stateFor(pagedManager);
   await source.evaluate(() => document.querySelector('img').setAttribute('data-src', '/changed.svg'));
   await pagedManager.locator('#next-page').click();
-  await pagedManager.waitForFunction(() => !document.querySelector('#error').hidden && /変更|期限|再スキャン/.test(document.querySelector('#error').textContent));
-  const rejected = await stateFor(pagedManager);
-  assert.deepEqual(rejected.items.map(item => item.url), before.items.map(item => item.url));
-  assert.deepEqual(rejected.selectedURLs, selectedBefore.selectedURLs);
-  checked('DOM mutation invalidates continuation while preserving the old page and selection');
+  await pagedManager.waitForFunction(() => document.querySelector('#next-page').hidden);
+  const continued = await stateFor(pagedManager);
+  assert.deepEqual(continued.items.slice(0, before.items.length).map(item => item.url), before.items.map(item => item.url));
+  assert.ok(continued.items.length > before.items.length);
+  assert.deepEqual(continued.selectedURLs, selectedBefore.selectedURLs);
+  checked('DOM mutation keeps the continuation, appending to the earlier candidates and selection');
   await pagedManager.close();
 
   // Hold only synthetic ad-preview fetch responses so source-only heuristic
