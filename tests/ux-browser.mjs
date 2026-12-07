@@ -1,6 +1,7 @@
 // UX acceptance in an isolated Chrome profile, temporary extension and localhost.
 // The native folder picker alone is replaced at its boundary; handles are real
 // OPFS FileSystemDirectoryHandles. This does not test OS consent or human ease.
+import {forceUILanguage} from './helpers/japanese-ui.mjs';
 import assert from 'node:assert/strict';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -19,6 +20,7 @@ const downloadFolder = join(scratch,'downloads');
 await mkdir(join(scratch,'profile','Default'),{recursive:true});await mkdir(downloadFolder);
 await writeFile(join(scratch,'profile','Default','Preferences'),JSON.stringify({download:{default_directory:downloadFolder,prompt_for_download:false}}));
 await cp(join(repo, 'extension'), extension, { recursive: true });
+await forceUILanguage(extension);
 await mkdir(output, { recursive: true });
 const workerPath = join(extension, 'background.js');
 await writeFile(workerPath, (await readFile(workerPath, 'utf8'))
@@ -274,7 +276,7 @@ try {
   assert.equal(await adManager.locator('.card').count(), 7);
   if (!(await adManager.locator('#filters').evaluate(node => node.open))) await adManager.locator('#filters > summary').click();
   await adManager.locator('#exclude-ad-like').check();
-  await adManager.locator('#query').fill('no-ad-filter-match');
+  await adManager.locator('#query').fill('no-ad-filter-match');await adManager.locator('#query').dispatchEvent('change');
   assert.equal(await adManager.locator('.card').count(), 0);
   await adManager.locator('#empty button').click();
   assert.equal(await adManager.locator('#exclude-ad-like').isChecked(), false);
@@ -311,7 +313,7 @@ try {
   assert.equal(await manager.locator('.image-select:checked').count(), 0);
   assert.equal(await manager.locator('#help').getAttribute('open'), null);
   await manager.locator('#filters > summary').click();
-  await manager.locator('#width').fill('1000');
+  await manager.locator('#width').fill('1000');await manager.locator('#width').dispatchEvent('change');
   assert.equal(await manager.locator(`.card[data-url="${origin}/held-high.svg"]`).count(), 1, 'unknown dimensions remain visible under a minimum width');
   assert.equal(await manager.locator('#dimension-note').isVisible(), true);
   await manager.locator(`.card[data-url="${origin}/held-high.svg"]`).scrollIntoViewIfNeeded();
@@ -384,9 +386,9 @@ try {
   checked('keyboard Space, Tab to save jump, save focus and return-to-card');
 
   await manager.locator('.image-select').nth(1).check(); await selectedCount(manager, 2);
-  await manager.locator('#query').fill('no-result-synthetic-filter');
+  await manager.locator('#query').fill('no-result-synthetic-filter');await manager.locator('#query').dispatchEvent('change');
   if (!(await manager.locator('#filters').evaluate(node => node.open))) await manager.locator('#filters > summary').click();
-  await manager.locator('#width').fill('1000');
+  await manager.locator('#width').fill('1000');await manager.locator('#width').dispatchEvent('change');
   assert.equal(await manager.locator('.card').count(), 0);
   await manager.locator('#view-selected').click();
   assert.equal(await manager.locator('.card').count(), 2);
@@ -643,8 +645,8 @@ try {
     assert.ok(geometry.cards.every(card => card.box.x >= 0 && card.box.right <= width + 1 && Number.parseFloat(card.font) >= 12));
     report.geometry.push(geometry);
     if (!(await manager.locator('#filters').evaluate(node => node.open))) await manager.locator('#filters > summary').click();
-    await manager.locator('#width').fill('100');
-    await manager.locator('#height').fill('100');
+    await manager.locator('#width').fill('100');await manager.locator('#width').dispatchEvent('change');
+    await manager.locator('#height').fill('100');await manager.locator('#height').dispatchEvent('change');
     await manager.locator('#type').selectOption('svg');
     await screenshot(manager, `filters-${width}`);
     const fields = await manager.locator('#filter-panel input:not([type="checkbox"]), #filter-panel select').evaluateAll(elements => elements.map(element => { const r = element.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, height: r.height }; }));

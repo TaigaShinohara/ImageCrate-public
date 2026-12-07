@@ -1,6 +1,7 @@
 // ZIP save through the real workspace, worker and ZIP writer in an isolated
 // Chrome profile. Only navigator.share/canShare are replaced at their API
 // boundary; real iOS share sheets and Safari downloads remain manual QA.
+import {forceUILanguage} from './helpers/japanese-ui.mjs';
 import assert from 'node:assert/strict';
 import {mkdtemp,cp,readFile,writeFile,mkdir,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -11,6 +12,7 @@ const {chromium}=await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const repo=fileURLToPath(new URL('../',import.meta.url));
 const scratch=await mkdtemp(join(tmpdir(),'imagecrate-zip-qa-'));
 const extension=join(scratch,'extension');await cp(join(repo,'extension'),extension,{recursive:true});
+await forceUILanguage(extension);
 const workerPath=join(extension,'background.js');await writeFile(workerPath,(await readFile(workerPath,'utf8'))+'\nglobalThis.__openWorkspace=openWorkspace;\n');
 const manifest=JSON.parse(await readFile(join(extension,'manifest.json'),'utf8'));
 manifest.host_permissions=['http://127.0.0.1/*'];await writeFile(join(extension,'manifest.json'),JSON.stringify(manifest));
