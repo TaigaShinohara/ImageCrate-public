@@ -29,7 +29,7 @@ const decoderPath = join(extension, 'image-decoder.js'); // 一時的な計測
 const limitThrow = "throw new Error('画像の共有リソース上限に達しました。";
 const decoderSource = await readFile(decoderPath, 'utf8');
 assert.ok(decoderSource.includes(limitThrow));
-await writeFile(decoderPath, decoderSource.replace(limitThrow, "throw (globalThis.__qaLimit||=[]).push({key,global,own,value,owner:owner.slice(0,4),held:Object.values(ledger).filter(r=>r[key]).map(r=>[r.owner.slice(0,4),r[key]])}), new Error('画像の共有リソース上限に達しました。"));
+await writeFile(decoderPath, decoderSource.replace(limitThrow, "(globalThis.__qaLimit||=[]).push({key,global,own,value,owner:owner.slice(0,4),held:Object.values(ledger).filter(r=>r[key]).map(r=>[r.owner.slice(0,4),r[key]])});" + limitThrow));
 const manifestPath = join(extension, 'manifest.json');
 const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
 manifest.host_permissions = ['http://127.0.0.1/*'];
