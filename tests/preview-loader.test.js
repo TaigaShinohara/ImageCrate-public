@@ -61,6 +61,30 @@ test('preview drain waits for actual asynchronous fetch lease release before a s
   assert.deepEqual(await resources.coordinator.snapshot(),{});await h.controller.dispose();
 });
 
+test('a cancelled load frees its slot only after the ledger releases it, so replacements are not refused',async()=>{
+  const resources=resource(),released=deferred();
+  const reserve=resources.coordinator.reserve.bind(resources.coordinator);
+  resources.coordinator.reserve=async(owner,amounts)=>{
+    const lease=await reserve(owner,amounts);
+    return amounts.fetches?{...lease,release:()=>released.promise.then(()=>lease.release())}:lease;
+  };
+  const started=[];
+  const h=harness({resources,fetch:(url,options)=>{
+    if(url.endsWith('/c'))return response();
+    started.push(url);return new Promise((_resolve,reject)=>options.signal.addEventListener('abort',()=>reject(options.signal.reason),{once:true}));
+  }});
+  h.allowed.add('https://images.test/*');
+  const abort=new AbortController(),first=h.controller.load('https://images.test/a',{signal:abort.signal});
+  const second=h.controller.load('https://images.test/b');second.catch(()=>{});
+  while(started.length<2)await turn();
+  abort.abort();await assert.rejects(first,{name:'AbortError'});
+  const third=h.controller.load('https://images.test/c');third.catch(()=>{});
+  for(let i=0;i<5;i++)await turn();
+  released.resolve();
+  assert.equal((await third).width,40);
+  await h.controller.dispose();
+});
+
 test('preview drain retains a pending ledger acquisition and its late asynchronous release',async()=>{
   const acquiring=deferred(),releasing=deferred(),released=deferred(),started=deferred();
   const resources={coordinator:{reserve(){started.resolve();return acquiring.promise;},async releaseOwner(){}}};
