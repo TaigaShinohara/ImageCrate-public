@@ -151,10 +151,10 @@ try {
   await many.waitForFunction(() => document.querySelector('#message').textContent.includes('前回'));
   assert.equal(await many.locator('.image-select:checked').count(), 1);
   await many.locator('#next-page').click();
-  state = await poll(many, state => state.items.length === 1 && !state.scan.hasMore, '501st candidate');
-  assert.ok(state.items[0].url.endsWith('?i=500'));
+  state = await poll(many, state => state.items.length === 501 && !state.scan.hasMore, '501st candidate');
+  assert.equal(state.items[0].url, kept, 'continuation appends to the earlier candidates');
+  assert.ok(state.items[500].url.endsWith('?i=500'));
   assert.deepEqual(state.selectedURLs, [kept]);
-  assert.equal(state.selectedItems[0].url, kept);
   await many.locator('#view-selected').click();
   assert.equal(await many.locator('.card').count(), 1);
   assert.equal(await many.locator('.image-select').getAttribute('data-url'), kept);
@@ -169,8 +169,9 @@ try {
     return { contexts, owner: own ? await chrome.tabs.get(own.tabId) : null };
   }, manager.url());
   await manager.locator('#filters > summary').click(); await manager.locator('#width').fill('1000');
+  // Filters apply after input settles.
+  await manager.locator('#dimension-note').waitFor();
   assert.equal(await manager.locator(`.card[data-url="${origin}/held.svg"]`).count(), 1);
-  assert.equal(await manager.locator('#dimension-note').isVisible(), true);
   // The width filter can remove already-decoded smaller images. Observe the
   // unknown image's real automatic request before releasing its held body.
   const heldDeadline=Date.now()+10000;
