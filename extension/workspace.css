@@ -251,6 +251,10 @@ button.preview-access-grant:disabled, button.secondary.preview-access-grant:disa
 .selection-summary { font-size: 13px; font-weight: 650; }
 .selection-hint { margin-top: 1px; color: var(--muted); font-size: 11px; }
 .save-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.zip-delivery { display: flex; flex-wrap: wrap; flex-basis: 100%; gap: 8px; justify-content: flex-end; }
+.zip-delivery[hidden] { display: none; }
+.save-status { flex-basis: 100%; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.save-error { flex-basis: 100%; margin: 0; padding: 8px 12px; }
 .batch-panel { display: flex; flex-wrap: wrap; align-items: center; flex-basis: 100%; gap: 8px 14px; padding-top: 12px; border-top: 1px solid var(--line); }
 .batch-status { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .batch-destination { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; flex-basis: 100%; color: var(--muted); font-size: 11px; }
