@@ -9,7 +9,6 @@ export async function reportPageState(context) {
         const ledger = (await chrome.storage.session.get('imagecrate.imageResources.v1'))['imagecrate.imageResources.v1'];
         return {
           ledger: Object.values(ledger || {}),
-          limit: globalThis.__qaLimit,
           visibility: document.visibilityState,
           message: text('#message'), errors: text('#error, #save-error'),
           cards: [...document.querySelectorAll('#grid .card')].slice(0, 10).map(card => ({
