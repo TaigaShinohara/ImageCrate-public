@@ -4,9 +4,11 @@ export async function reportPageState(context) {
   for (const page of context?.pages() || []) {
     if (!page.url().startsWith('chrome-extension:')) continue;
     const state = await Promise.race([
-      page.evaluate(() => {
+      page.evaluate(async () => {
         const text = selector => [...document.querySelectorAll(selector)].filter(node => !node.hidden).map(node => node.textContent.trim()).filter(Boolean);
+        const ledger = (await chrome.storage.session.get('imagecrate.imageResources.v1'))['imagecrate.imageResources.v1'];
         return {
+          ledger: Object.values(ledger || {}),
           visibility: document.visibilityState,
           message: text('#message'), errors: text('#error, #save-error'),
           cards: [...document.querySelectorAll('#grid .card')].slice(0, 10).map(card => ({
