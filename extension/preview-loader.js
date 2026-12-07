@@ -119,7 +119,7 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
   };
   async function execute(job){
     const operation=createMediaOperation({signal:job.controller.signal,deadline:job.deadline,timeoutMs:PREVIEW_LIMITS.timeoutMs,idleTimeoutMs:PREVIEW_LIMITS.timeoutMs});
-    const reservations=[];let source,result,sourceLease,inspection,inspectionSettled=true,decoding,decodeSettled=true,finished=false,chargedBytes=0;
+    const reservations=[];let source,result,sourceLease,inspection,inspectionSettled=true,decoding,decodeSettled=true,finished=false,chargedBytes=0,fetchGrant;
     const acquire=amounts=>{
       const acquiring=coordinator.reserve(ownerId,amounts).then(async lease=>{
         if(operation.signal.aborted){await cleanup(lease.release());throw abortError(operation.signal);}
@@ -127,7 +127,7 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
       });
       // The UI wait can abort before the ledger grant arrives. Keep the
       // acquisition and its late release in drain's ownership until settled.
-      void cleanup(acquiring);return operation.wait(acquiring);
+      void cleanup(acquiring);if(amounts.fetches)fetchGrant=acquiring;return operation.wait(acquiring);
     };
     try {
       await operation.wait(verify(job));
@@ -173,6 +173,10 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
     } finally {
       finished=true;operation.dispose();if(result?.release)void cleanup(result.release());source=null;result=null;
       const immediate=reservations.filter(reservation=>reservation!==sourceLease);
+      // The next job takes this slot only after the ledger has released it. A
+      // refused reservation is cached as that image's failure. (An aborted
+      // acquisition rejects after releasing its own late grant.)
+      if(fetchGrant)job.slotReleased=cleanup(fetchGrant.then(lease=>lease.release()));
       void cleanup(Promise.allSettled(immediate.map(reservation=>reservation.release())));
       if(sourceLease){
         const tails=[...(inspection&&!inspectionSettled?[inspection]:[]),...(decoding&&!decodeSettled?[decoding]:[])];
@@ -189,7 +193,7 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
     while(active<2&&queue.length){
       const job=queue.shift();if(!current(job)){forgetJob(job);job.completed=true;job.reject(abortError(job.controller.signal));continue;}
       active++;running.add(job);
-      execute(job).then(entry=>{job.completed=true;job.resolve(entry);},error=>{job.completed=true;if(current(job)){if(failures.size>=64)failures.delete(failures.keys().next().value);failures.set(job.key,{host:job.host.key,error});}job.reject(error);}).finally(()=>{active--;running.delete(job);forgetJob(job);pump();});
+      execute(job).then(entry=>{job.completed=true;job.resolve(entry);},error=>{job.completed=true;if(current(job)){if(failures.size>=64)failures.delete(failures.keys().next().value);failures.set(job.key,{host:job.host.key,error});}job.reject(error);}).finally(()=>{running.delete(job);forgetJob(job);Promise.resolve(job.slotReleased).then(()=>{active--;pump();});});
     }
   };
   const cancelUnused=job=>{
