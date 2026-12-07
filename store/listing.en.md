@@ -14,12 +14,12 @@ Choose images on the current page and save them together.
 
 ImageCrate shows the images on the page you are viewing, lets you choose the ones you want, and saves that selection on your device.
 
-It does not crawl other pages, insert ads, or record the screen. The workspace is shown in Japanese.
+It does not crawl other pages, insert ads, or record the screen. The workspace is available in English and Japanese.
 
 What you can do:
 
 - List the images already on the open page.
-- Keep ad-like images out of the list at first, and bring them back when you want them.
+- Hide ad-like images when you want to (off by default).
 - Look at an image more closely and select only what you need.
 - Save the selection to Chrome's download folder, a folder you choose, or one ZIP file.
 - Convert to JPEG, PNG, or WebP on your device.

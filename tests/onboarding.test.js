@@ -4,7 +4,6 @@ import {readFileSync} from 'node:fs';
 import {
   ONBOARDING_VERSION,
   ONBOARDING_STORAGE_KEY,
-  ONBOARDING_EVENTS_KEY,
   PAIN_OPTIONS,
   PAGES,
   STEPS,
@@ -12,7 +11,6 @@ import {
   getPainOption,
   loadOnboardingState,
   saveOnboardingState,
-  recordOnboardingEvent,
   shouldAutoShowOnboarding,
 } from '../extension/onboarding.js';
 
@@ -87,9 +85,4 @@ test('onboarding state persists the page, the answer and the completed version',
 
   storage.setItem(ONBOARDING_STORAGE_KEY, JSON.stringify({ version: ONBOARDING_VERSION - 1, currentPage: 1, completed: true }));
   assert.equal(shouldAutoShowOnboarding({ storage, webdriver: false }), true, 're-shows when the version changes');
-
-  recordOnboardingEvent({ type: 'page_view', pageId: 'intro', pageIndex: 0 }, storage);
-  const events = JSON.parse(storage.getItem(ONBOARDING_EVENTS_KEY));
-  assert.equal(events.length, 1);
-  assert.equal(events[0].pageId, 'intro');
 });

@@ -1,9 +1,9 @@
 # Privacy Policy / プライバシーポリシー
 
 ImageCrate  
-2026-11-10
+2026-12-08
 
-この文書は、Chromeウェブストアに掲載するImageCrateのプライバシーポリシーです。画像の取得や保存の技術的な境界は [プライバシーとデータ保持](PRIVACY.md) にあります。
+この文書は、ImageCrate（Chrome拡張機能と、Safari機能拡張を含むiOS・macOSアプリ）のプライバシーポリシーです。Safari版では、以下の「Chrome」はSafariと読み替えます。This policy covers both the Chrome extension and the Safari app; in Safari, read "Chrome" as Safari.画像の取得や保存の技術的な境界は [プライバシーとデータ保持](PRIVACY.md) にあります。
 
 連絡先: [support-imagecrate@dobulab.com](mailto:support-imagecrate@dobulab.com)
 
@@ -33,6 +33,8 @@ ImageCrateは、利用者が今開いているページにある画像を一覧�
 
 - 作業中のページのアドレスとタイトル、見つかった画像のアドレス、選択、保存の進み具合は、Chromeのセッション領域にあります。作業タブを閉じると、ページのアドレスや候補や選択は取り除きます。保存の結果がまだ確定していない記録は、確定するまで残ることがあります。ブラウザを終了するとセッション領域は消えます。
 - 「次の作業でもこの保存先を使う」をオンにしたまま適用すると、保存方法と選んだフォルダの参照を、この端末の中に覚えます。オフにして適用すると、次回用の記憶だけを忘れます。すでに保存したファイルは消しません。
+- 初回ガイドの状態（開いていたページ、最後のページで選んだ「困りごと」、完了したかどうか、ガイドの版）は、拡張機能のlocalStorageに残ります。ブラウザを終了しても残り、開発者へ送りません。操作の記録は取りません。
+- ZIPで保存するときは、ZIPを端末のメモリ上で作ります。共有シートを使う場合、ファイルの渡し先は利用者が選びます。渡した先での扱いは、そのアプリやサービスの方針に従います。
 - 保存した画像ファイルと、Chromeのダウンロード履歴は、拡張機能の後片付けとは別に残ります。不要なファイルは、利用者が保存先やChromeのダウンロード画面から削除します。
 
 拡張機能を削除すると、拡張機能が端末内に持っていた作業情報と保存先の記憶は消えます。利用者がすでに保存したファイルは残り、利用者が自分で削除します。
@@ -71,6 +73,8 @@ Saving the original file into Chrome's download folder hands the original addres
 
 - The address and title of the page you opened, the image addresses that were found, your selection, and save progress are kept in Chrome's session storage. Closing the work tab removes the page address, the candidates, and the selection. A save whose result is not finished yet can remain until that result is known. Session storage is cleared when the browser session ends.
 - If you leave "use this save location next time" on and apply it, the save method and the chosen folder reference are remembered on this device. Turning that option off and applying it forgets only the memory used for the next session. Files already saved are not deleted.
+- The first-run guide keeps its page, the one "what bothers you" choice, whether it was finished, and its version in the extension's localStorage. It stays after the browser closes and is not sent to the developer. No usage events are logged.
+- A ZIP save builds the file in the device's memory. If you use the share sheet, you choose where the file goes, and that app or service applies its own policy.
 - Saved image files and Chrome's download history remain after the extension clears its session. Delete files you do not want from the folder you chose or from Chrome's downloads.
 
 Uninstalling the extension removes the work data and the remembered folder reference that the extension stored. Files you already saved remain until you delete them.

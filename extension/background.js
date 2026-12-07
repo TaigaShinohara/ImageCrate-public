@@ -613,7 +613,13 @@ chrome.downloads?.onDeterminingFilename?.addListener((item,suggestCallback)=>{
   if (item.byExtensionId !== chrome.runtime.id || !validDownloadId(item.id)) { suggest(); return false; }
   const entries=[...submissions.values()];
   const accepted=entries.filter(entry=>entry.downloadId === item.id);
-  const pending=accepted.length === 1 ? accepted[0] : null;
+  // The event can arrive before download() resolves. item.filename is then
+  // Chrome's own default, not the requested path, so match this worker's one
+  // unanswered submission of the same URL instead.
+  const when=Date.parse(item.startTime);
+  const unanswered=accepted.length ? [] : entries.filter(entry=>entry.downloadId === null && entry.url === item.url
+    && when >= entry.job.submission?.startedAt && when <= entry.job.submission.startedAt+SUBMISSION_TIMEOUT);
+  const pending=accepted.length === 1 ? accepted[0] : unanswered.length === 1 ? unanswered[0] : null;
   if (pending) {
     pending.acceptedEventId=item.id;pending.downloadId=item.id;
     const decision=nameDecision(item,pending,suggest);

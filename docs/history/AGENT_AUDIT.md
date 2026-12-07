@@ -1,5 +1,7 @@
 # Agent-Friendly 監査 — ImageCrate（2026-11-24）
 
+> **過去の記録です。** 現行の仕様・手順ではありません。現行は [DESIGN.md](../DESIGN.md) と [QA.md](../QA.md)。
+
 スキル `agent_friendly_app_design` のチェックリスト様式で記録する。対象はこのリポジトリの ImageCrate v0.1.0（Chrome 116+ / MV3、ビルドなし構成）。
 
 ## 判定
