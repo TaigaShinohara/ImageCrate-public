@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createTransferBudget,reserveTransferAttempt} from '../extension/transfer-budget.js';
+import {createTransferBudget} from '../extension/transfer-budget.js';
 import {MEDIA_LIMITS} from '../extension/media-limits.js';
 import {createImageResourceCoordinator} from '../extension/image-decoder.js';
 
@@ -407,7 +407,7 @@ test('a response after the absolute scan deadline cannot win before a throttled 
   assert.equal((await pending).ok,false);assert.deepEqual(h.store.get('workspace:work').items.map(item=>item.url),urls);
 });
 
-test('legacy native migration preserves the accepted file after close and refuses unbudgeted queued starts', async (t) => {
+test('legacy native migration preserves the accepted file after close and continues its queued files in order', async (t) => {
   const h = await browser(t);
   h.state.jobs = [
     { url: 'https://source.test/first.mp4', filename: 'first.mp4', downloadId: 7, status: 'in_progress' },
@@ -421,11 +421,7 @@ test('legacy native migration preserves the accepted file after close and refuse
   assert.ok(h.store.has('workspace:work'), 'pending batch must survive the workspace closing');
   assert.equal(h.requested.length, 0, 'downloads remain sequential while the first file is active');
   h.complete(7);
-  await eventually(() => {
-    const saved = h.store.get('workspace:work');
-    return !saved || saved.jobs.every((job) => ['complete', 'interrupted'].includes(job.status));
-  }, 'closed workspace must not leave a queued or in-progress batch after all downloads finish');
-  assert.equal(h.requested.length, 0, 'legacy queued work requires an explicit new versioned batch');
+  await eventually(() => h.requested.length === 1, 'the queued file starts after the first one');
 });
 
 test('BG-03: a download completing just before cancel remains complete and is never retried', async (t) => {
@@ -457,40 +453,23 @@ async function nativeBatch(h,count=1) {
   const response=await h.send({type:'save',urls,settings:{destination:'downloads',format:'original'}});
   assert.equal(response.ok,true,response.error);return response.data;
 }
-function nativeLimits(h,{input=10,output=input,batchInput=40,batchOutput=batchInput,timeoutMs=900000}={}) {
-  const state=h.store.get('workspace:work'),job=state.jobs[0],startedAt=job.transfer.startedAt;
-  const budget=createTransferBudget({now:startedAt,maxBytes:batchInput,maxOutputBytes:batchOutput,timeoutMs});
-  state.batch.transferBudget=reserveTransferAttempt(budget,{attemptId:job.id,logicalJobId:job.logicalJobId,
-    maxBytes:input,maxOutputBytes:output,now:startedAt});
-  job.transfer={...job.transfer,maxBytes:input,maxOutputBytes:output,deadline:Math.min(budget.deadline,startedAt+120000)};
-  job.nativeObservation.deadline=job.transfer.deadline;h.store.set('workspace:work',state);return state;
-}
-
-test('native submission is preceded by durable source/output reservation and failed storage authorizes no API call',async t=>{
+test('native submission is recorded durably before the API call and failed storage authorizes no call',async t=>{
   const h=await browser(t);const urls=imageItems(h);const original=h.chrome.downloads.download;
-  let starts=0;
-  h.chrome.downloads.download=async options=>{
-    starts++;const state=h.store.get('workspace:work'),job=state.jobs[0];
-    assert.equal(state.batch.transferBudget.reservedBytes,MEDIA_LIMITS.original.maxBytes);
-    assert.equal(state.batch.transferBudget.reservedOutputBytes,MEDIA_LIMITS.original.maxBytes);
-    assert.equal(state.batch.transferBudget.logicalAttempts[job.logicalJobId],1);assert.ok(job.submission.token);
-    return original(options);
-  };
+  let token,starts=0;
+  h.chrome.downloads.download=async options=>{starts++;token=h.store.get('workspace:work').jobs[0].submission?.token;return original(options);};
   const saved=await h.send({type:'save',urls:[urls[0]],settings:{format:'original',destination:'downloads'}});
-  assert.equal(saved.ok,true,saved.error);assert.equal(starts,1);
+  assert.equal(saved.ok,true,saved.error);assert.equal(starts,1);assert.ok(token);
   await h.send({type:'cancel'});
   h.options.rejectStorage=true;
   const refused=await h.send({type:'save',urls:[urls[0]],settings:{format:'original',destination:'downloads'}});
   assert.equal(refused.ok,false);assert.equal(starts,1);
 });
 
-test('native accepted-ID history rejection stays unknown, reserves full capacity and cannot start queued work or retry',async t=>{
+test('native accepted-ID history rejection stays unknown and cannot start queued work or retry',async t=>{
   const h=await browser(t);const search=h.chrome.downloads.search;
   h.chrome.downloads.search=async query=>{if(Object.hasOwn(query,'id'))throw new Error('accepted history query failed');return search(query);};
   const state=await nativeBatch(h,2),job=state.jobs[0];
   assert.ok(Number.isSafeInteger(job.downloadId));assert.equal(job.status,'in_progress');assert.equal(job.outcomeUnknown,true);
-  assert.equal(state.batch.transferBudget.consumedBytes,MEDIA_LIMITS.original.maxBytes);
-  assert.equal(state.batch.transferBudget.outputBytes,MEDIA_LIMITS.original.maxBytes);
   assert.equal(state.jobs[1].status,'queued');assert.equal(h.requested.length,1);
   assert.equal((await h.send({type:'retry'})).ok,false);
   assert.equal((await h.send({type:'save',urls:[job.url],settings:{destination:'downloads'}})).ok,false);
@@ -498,33 +477,26 @@ test('native accepted-ID history rejection stays unknown, reserves full capacity
   const recovered=await h.send({type:'get'});
   assert.equal(recovered.data.jobs[0].status,'complete');assert.equal(recovered.data.jobs[0].downloadId,job.downloadId);
   assert.equal(recovered.data.jobs[0].outcomeUnknown,undefined);
-  assert.equal(recovered.data.batch.transferBudget.consumedBytes,MEDIA_LIMITS.original.maxBytes);
-  assert.equal(h.requested.length,2,'the next reserved job starts only after the real first terminal result');
+  assert.equal(h.requested.length,2,'the next job starts only after the real first terminal result');
   assert.notEqual(h.requested[1].url,job.url,'the first accepted image is never submitted again');
 });
 
-test('native accepted-ID storage failure preserves the ID and conservative accounting through worker restart',async t=>{
+test('native accepted-ID storage failure preserves the ID through worker restart without a duplicate start',async t=>{
   const h=await browser(t,{withAlarms:true});let failed=false;
   h.options.beforeStorageSet=values=>{
-    const candidate=values['workspace:work'],job=candidate?.jobs?.[0];
-    if(!failed&&Number.isSafeInteger(job?.downloadId)&&!job.outcomeUnknown) {failed=true;throw new Error('accepted ID acknowledgement storage failure');}
+    if(!failed&&Number.isSafeInteger(values['workspace:work']?.jobs?.[0]?.downloadId)) {failed=true;throw new Error('accepted ID acknowledgement storage failure');}
   };
   const state=await nativeBatch(h),id=state.jobs[0].downloadId;
   assert.equal(failed,true);assert.ok(Number.isSafeInteger(id));assert.equal(state.jobs[0].status,'in_progress');
-  assert.equal(state.jobs[0].outcomeUnknown,true);assert.equal(h.store.get('workspace:work').jobs[0].downloadId,id);
-  assert.equal(state.batch.transferBudget.consumedBytes,MEDIA_LIMITS.original.maxBytes);
-  h.chrome.downloads.cancel=async()=>{throw new Error('still in progress');};
+  assert.equal(h.store.get('workspace:work').jobs[0].downloadId,id);
   await h.restartWorker();const restored=await h.send({type:'get'});
   assert.equal(restored.data.jobs[0].downloadId,id);assert.equal(restored.data.jobs[0].status,'in_progress');
-  assert.equal(h.requested.length,1);assert.equal(restored.data.batch.transferBudget.consumedBytes,MEDIA_LIMITS.original.maxBytes);
   Object.assign(h.downloads.get(id),{state:'complete',bytesReceived:3,totalBytes:3});
-  const complete=await h.send({type:'get'});
-  assert.equal(complete.data.jobs[0].status,'complete');assert.equal(complete.data.jobs[0].outcomeUnknown,undefined);
-  assert.equal(complete.data.batch.transferBudget.consumedBytes,MEDIA_LIMITS.original.maxBytes,'a later terminal result cannot refund an unknown acceptance');
-  assert.equal(h.requested.length,1);
+  assert.equal((await h.send({type:'get'})).data.jobs[0].status,'complete');
+  assert.equal(h.requested.length,1);assert.deepEqual(h.cancelled,[]);
 });
 
-test('native reservation-storage rejection before API dispatch remains a known unaccepted failure',async t=>{
+test('native submission-storage rejection before API dispatch remains a known unaccepted failure',async t=>{
   const h=await browser(t);const urls=imageItems(h);let failed=false,starts=0;
   const original=h.chrome.downloads.download;h.chrome.downloads.download=async options=>{starts++;return original(options);};
   h.options.beforeStorageSet=values=>{
@@ -533,128 +505,33 @@ test('native reservation-storage rejection before API dispatch remains a known u
   const saved=await h.send({type:'save',urls:[urls[0]],settings:{destination:'downloads',format:'original'}});
   assert.equal(saved.ok,true,saved.error);assert.equal(starts,0);assert.equal(saved.data.jobs[0].status,'interrupted');
   assert.equal(saved.data.jobs[0].submission,undefined);assert.equal(saved.data.jobs[0].outcomeUnknown,undefined);
-  assert.equal(saved.data.batch.transferBudget.consumedBytes,0);assert.equal(saved.data.batch.transferBudget.outputBytes,0);
   assert.equal((await h.send({type:'retry'})).ok,true);assert.equal(starts,1);
 });
 
-test('native observed overshoot saves cancel intent before cancellation and charges actual bytes once',async t=>{
-  const h=await browser(t);await nativeBatch(h);const state=nativeLimits(h);const job=state.jobs[0],id=job.downloadId;
-  const cancel=h.chrome.downloads.cancel;
-  h.chrome.downloads.cancel=async downloadId=>{
-    const stored=h.store.get('workspace:work');assert.equal(stored.jobs[0].cancelRequested,true);
-    assert.match(stored.jobs[0].cancelReason,/観測容量/);assert.equal(downloadId,id);return cancel(downloadId);
-  };
-  Object.assign(h.downloads.get(id),{bytesReceived:11,totalBytes:-1});
-  const stopped=await h.send({type:'get'});
-  assert.equal(stopped.ok,true,stopped.error);assert.equal(stopped.data.jobs[0].status,'interrupted');
-  assert.deepEqual(h.cancelled,[id]);assert.equal(stopped.data.batch.transferBudget.consumedBytes,11);
-  assert.equal(stopped.data.batch.transferBudget.outputBytes,11);assert.equal(stopped.data.batch.transferBudget.reservedBytes,0);
-  const again=await h.send({type:'get'});assert.equal(again.data.batch.transferBudget.consumedBytes,11);
-});
-
-test('native known total can cancel early without counting declared bytes as received',async t=>{
-  const h=await browser(t);await nativeBatch(h);const state=nativeLimits(h);const id=state.jobs[0].downloadId;
-  Object.assign(h.downloads.get(id),{bytesReceived:1,totalBytes:100});
-  const stopped=await h.send({type:'get'});
-  assert.equal(stopped.data.jobs[0].status,'interrupted');assert.deepEqual(h.cancelled,[id]);
-  assert.equal(stopped.data.batch.transferBudget.consumedBytes,1);assert.equal(stopped.data.batch.transferBudget.outputBytes,1);
-});
-
-test('native monitoring refuses cancellation before its intent is durable when storage rejects the observation',async t=>{
-  const h=await browser(t);await nativeBatch(h);const state=nativeLimits(h),id=state.jobs[0].downloadId;
-  h.downloads.get(id).bytesReceived=11;h.options.rejectStorage=true;
-  const refused=await h.send({type:'get'});assert.equal(refused.ok,false);assert.deepEqual(h.cancelled,[]);
-  assert.equal(h.store.get('workspace:work').jobs[0].cancelRequested,undefined);
-  h.options.rejectStorage=false;
-  const stopped=await h.send({type:'get'});assert.equal(stopped.data.jobs[0].status,'interrupted');assert.deepEqual(h.cancelled,[id]);
-});
-
-test('native duplicate and regressing counters do not reduce usage or refresh the idle clock',async t=>{
-  const h=await browser(t);await nativeBatch(h);const state=nativeLimits(h);const id=state.jobs[0].downloadId;
-  let now=state.jobs[0].transfer.startedAt+1000;t.mock.method(Date,'now',()=>now);
-  Object.assign(h.downloads.get(id),{bytesReceived:5,totalBytes:-1});await h.send({type:'get'});
-  const progressAt=h.store.get('workspace:work').jobs[0].nativeObservation.lastProgressAt;
-  for(const bytes of [5,3,-1,Number.MAX_SAFE_INTEGER+1]) {
-    now+=1000;h.downloads.get(id).bytesReceived=bytes;
-    const next=await h.send({type:'get'});
-    assert.equal(next.data.jobs[0].nativeObservation.bytesReceived,5);
-    assert.equal(next.data.jobs[0].nativeObservation.lastProgressAt,progressAt);
-  }
-  Object.assign(h.downloads.get(id),{state:'complete',bytesReceived:6,totalBytes:6,fileSize:6});
-  const complete=await h.send({type:'get'});
-  assert.equal(complete.data.jobs[0].status,'complete');assert.equal(complete.data.batch.transferBudget.consumedBytes,6);
-  assert.equal(complete.data.batch.transferBudget.outputBytes,6);assert.deepEqual(h.cancelled,[]);
-});
-
-test('native idle timeout is observed at 30 seconds and positive progress cannot renew the 120 second deadline',async t=>{
-  const h=await browser(t);let state=await nativeBatch(h);let job=state.jobs[0];
-  let now=job.transfer.startedAt+29999;t.mock.method(Date,'now',()=>now);
-  assert.equal((await h.send({type:'get'})).data.jobs[0].status,'in_progress');
-  now++;assert.equal((await h.send({type:'get'})).data.jobs[0].status,'interrupted');assert.match(h.store.get('workspace:work').jobs[0].cancelReason,/30秒/);
-  const retried=await h.send({type:'retry'});assert.equal(retried.ok,true,retried.error);state=retried.data;job=state.jobs[0];
-  now=job.transfer.startedAt+90000;h.downloads.get(job.downloadId).bytesReceived=1;
-  assert.equal((await h.send({type:'get'})).data.jobs[0].status,'in_progress');
-  now=job.transfer.deadline+1;h.downloads.get(job.downloadId).bytesReceived=2;
-  const expired=await h.send({type:'get'});assert.equal(expired.data.jobs[0].status,'interrupted');assert.match(expired.data.jobs[0].cancelReason,/制限時間/);
-});
-
-test('native clock rollback is failclosed and cannot create a fresh timeout window',async t=>{
-  const h=await browser(t);const state=await nativeBatch(h);const job=state.jobs[0];
-  let now=job.transfer.startedAt+1000;t.mock.method(Date,'now',()=>now);h.downloads.get(job.downloadId).bytesReceived=1;
-  await h.send({type:'get'});now--;
-  const stopped=await h.send({type:'get'});assert.equal(stopped.data.jobs[0].status,'interrupted');assert.match(stopped.data.jobs[0].cancelReason,/時計/);
-  assert.equal(stopped.data.jobs[0].transfer.deadline,job.transfer.deadline);
-  assert.equal((await h.send({type:'retry'})).ok,false,'clock rollback cannot authorize a fresh attempt window in the same batch');
-});
-
-test('native output observations exhaust their own batch budget without double-counting source bytes',async t=>{
-  const h=await browser(t);await nativeBatch(h,2);const state=nativeLimits(h,{input:10,output:6,batchInput:40,batchOutput:7});
-  const id=state.jobs[0].downloadId;Object.assign(h.downloads.get(id),{bytesReceived:2,totalBytes:-1,fileSize:8});
-  const stopped=await h.send({type:'get'});
-  assert.equal(stopped.data.batch.transferBudget.consumedBytes,2);assert.equal(stopped.data.batch.transferBudget.outputBytes,8);
-  assert.equal(stopped.data.jobs[0].status,'interrupted');assert.equal(stopped.data.jobs[1].status,'interrupted');
-  assert.equal(h.requested.length,1,'no second native start fits the observed output budget');
-});
-
-test('native batch deadline stops the active attempt and all later starts without resetting on retry',async t=>{
-  const h=await browser(t);await nativeBatch(h,2);const state=nativeLimits(h,{timeoutMs:2000});
-  const deadline=state.batch.transferBudget.deadline;t.mock.method(Date,'now',()=>deadline+1);
-  h.downloads.get(state.jobs[0].downloadId).bytesReceived=1;
-  const stopped=await h.send({type:'get'});assert.equal(stopped.data.jobs[0].status,'interrupted');
-  assert.equal(stopped.data.jobs[1].status,'interrupted');assert.equal(h.requested.length,1);
-  const retry=await h.send({type:'retry'});assert.equal(retry.ok,false);
-  assert.equal(h.store.get('workspace:work').batch.transferBudget.deadline,deadline);
-});
-
-test('native versioned batches continue after workspace close and wake all owned active IDs on restart and alarm',async t=>{
+test('native batches continue after workspace close and follow owned active IDs through restart and alarm',async t=>{
   const h=await browser(t,{withAlarms:true});const state=await nativeBatch(h,2);const first=state.jobs[0].downloadId;
   assert.ok(h.alarms.has('imagecrate-pending-downloads'),'all active native IDs have a Chrome116 recovery alarm');
   h.closeWorkspace();await eventually(()=>h.store.get('workspace:work')?.closed,'workspace is positively closed');
-  h.complete(first);await eventually(()=>h.requested.length===2,'next reserved native attempt starts without the page');
-  const second=h.requested[1].id;const current=h.store.get('workspace:work');
-  let now=current.jobs[1].transfer.deadline+1;t.mock.method(Date,'now',()=>now);
-  await h.restartWorker();await eventually(()=>h.cancelled.includes(second),'startup observes the elapsed deadline after sleep');
+  h.complete(first);await eventually(()=>h.requested.length===2,'next native attempt starts without the page');
+  const second=h.requested[1].id;
+  await h.restartWorker();Object.assign(h.downloads.get(second),{state:'complete'});
+  h.alarmEvent.emit({name:'imagecrate-pending-downloads'});
   await eventually(()=>!h.store.has('workspace:work'),'the closed native batch retires after real terminal confirmation');
-  assert.equal(h.requested.length,2);assert.equal(h.downloads.get(first).state,'complete');
-  await eventually(()=>h.alarms.size===0,'no active native job remains');
+  assert.deepEqual(h.cancelled,[]);await eventually(()=>h.alarms.size===0,'no active native job remains');
 });
 
-test('native missing history stays unknown and conservative through restart and only a real terminal result permits retry',async t=>{
+test('native missing history stays unknown through restart until a real terminal result arrives',async t=>{
   const h=await browser(t,{withAlarms:true});const state=await nativeBatch(h);const job=state.jobs[0],id=job.downloadId;
   const actual=structuredClone(h.downloads.get(id));h.downloads.delete(id);
   const missing=await h.send({type:'get'});
   assert.equal(missing.data.jobs[0].status,'in_progress');assert.equal(missing.data.jobs[0].outcomeUnknown,true);
-  assert.equal(missing.data.batch.transferBudget.consumedBytes,MEDIA_LIMITS.original.maxBytes);
-  assert.equal(missing.data.batch.transferBudget.outputBytes,MEDIA_LIMITS.original.maxBytes);
   assert.equal((await h.send({type:'retry'})).ok,false);await h.restartWorker();
   assert.equal((await h.send({type:'get'})).data.jobs[0].status,'in_progress');
   h.downloads.set(id,{...actual,state:'interrupted',error:'USER_CANCELED',bytesReceived:2,totalBytes:2});
   const terminal=await h.send({type:'get'});
   assert.equal(terminal.data.jobs[0].status,'interrupted');assert.equal(terminal.data.jobs[0].outcomeUnknown,undefined);
-  assert.equal(terminal.data.batch.transferBudget.consumedBytes,MEDIA_LIMITS.original.maxBytes,'unknown charges are never refunded');
   const retry=await h.send({type:'retry'});assert.equal(retry.ok,true,retry.error);
   assert.equal(retry.data.jobs[0].logicalJobId,job.logicalJobId);assert.notEqual(retry.data.jobs[0].id,job.id);
-  assert.equal(retry.data.batch.transferBudget.deadline,state.batch.transferBudget.deadline);
 });
 
 test('native monitoring never cancels a foreign extension ID or an unrelated event ID',async t=>{
@@ -667,31 +544,6 @@ test('native monitoring never cancels a foreign extension ID or an unrelated eve
   assert.equal(h.downloads.get(999).state,'in_progress');assert.equal((await h.send({type:'retry'})).ok,false);
 });
 
-test('native completion immediately before cancellation remains complete and charges its actual observed overshoot',async t=>{
-  const h=await browser(t);await nativeBatch(h);const state=nativeLimits(h);const id=state.jobs[0].downloadId;
-  Object.assign(h.downloads.get(id),{bytesReceived:11,totalBytes:11});
-  h.chrome.downloads.cancel=async downloadId=>{
-    h.cancelled.push(downloadId);Object.assign(h.downloads.get(downloadId),{state:'complete',fileSize:11});
-    throw new Error('completed just before cancel');
-  };
-  const complete=await h.send({type:'get'});
-  assert.equal(complete.data.jobs[0].status,'complete');assert.equal(complete.data.batch.transferBudget.consumedBytes,11);
-  const retried=await h.send({type:'retry'});assert.equal(retried.data.jobs[0].id,state.jobs[0].id);assert.equal(h.requested.length,1);
-});
-
-test('native known API failures count actual attempts and retry cannot reset the deadline or exceed three starts',async t=>{
-  const h=await browser(t);const urls=imageItems(h);let starts=0;
-  h.chrome.downloads.download=async()=>{starts++;throw new Error('known API rejection');};
-  const saved=await h.send({type:'save',urls:[urls[0]],settings:{destination:'downloads',format:'original'}});
-  assert.equal(saved.ok,true,saved.error);const deadline=saved.data.batch.transferBudget.deadline,logical=saved.data.jobs[0].logicalJobId;
-  for(let index=1;index<3;index++) {
-    const retry=await h.send({type:'retry'});assert.equal(retry.ok,true,retry.error);
-    assert.equal(retry.data.batch.transferBudget.deadline,deadline);assert.equal(retry.data.jobs[0].logicalJobId,logical);
-    assert.equal(retry.data.batch.transferBudget.consumedBytes,0);assert.equal(retry.data.batch.transferBudget.outputBytes,0);
-  }
-  assert.equal(starts,3);assert.equal((await h.send({type:'retry'})).ok,false);
-});
-
 test('native API acceptance timeout frees the mutation queue and adopts a late exact ID even after the 30 second matching window',async t=>{
   const h=await browser(t,{withAlarms:true,messageTimeoutMs:120000});const urls=imageItems(h);
   let now=Date.now();t.mock.method(Date,'now',()=>now);t.mock.timers.enable({apis:['setTimeout']});
@@ -701,7 +553,6 @@ test('native API acceptance timeout frees the mutation queue and adopts a late e
   await eventually(()=>Boolean(accept),'native API is still pending');now+=31000;t.mock.timers.tick(30000);
   const unknown=await saving;assert.equal(unknown.ok,true,unknown.error);const job=unknown.data.jobs[0];
   assert.equal(job.status,'in_progress');assert.equal(job.outcomeUnknown,true);assert.ok(job.submission.apiPending);
-  assert.equal(unknown.data.batch.transferBudget.consumedBytes,MEDIA_LIMITS.original.maxBytes);
   h.tabs.set(200,{id:200,url:'chrome-extension://test/workspace.html?id=other'});
   h.store.set('workspace:other',{id:'other',workspaceTabId:200,items:[],jobs:[],notices:[]});
   assert.equal((await h.send({type:'ui',sessionId:'other',patch:{query:'responsive'}},200)).ok,true,'an unresolved API no longer owns the global queue');
@@ -711,22 +562,7 @@ test('native API acceptance timeout frees the mutation queue and adopts a late e
   await eventually(()=>h.store.get('workspace:work').jobs[0].chromeOutcomeKnown===true,'the exact late API ID is adopted and its durable cancel intent is executed');
   const terminal=h.store.get('workspace:work');
   assert.equal(terminal.jobs[0].downloadId,90);assert.equal(terminal.jobs[0].status,'interrupted');assert.deepEqual(h.cancelled,[90]);
-  assert.equal(terminal.jobs[0].ownershipMismatch,undefined);assert.equal(terminal.batch.transferBudget.consumedBytes,MEDIA_LIMITS.original.maxBytes);
-});
-
-test('native alarm observes idle owned IDs without UI polling and retains durable cancel intent when cancellation fails',async t=>{
-  const h=await browser(t,{withAlarms:true});const state=await nativeBatch(h),job=state.jobs[0],id=job.downloadId;
-  let now=job.transfer.startedAt+30000;t.mock.method(Date,'now',()=>now);
-  h.chrome.downloads.cancel=async downloadId=>{h.cancelled.push(downloadId);throw new Error('not stopped yet');};
-  h.alarmEvent.emit({name:'imagecrate-pending-downloads'});
-  await eventually(()=>h.store.get('workspace:work').jobs[0].cancelRequested===true,'alarm persists native idle cancellation before any page request');
-  await eventually(()=>h.cancelled.includes(id),'owned ID receives best-effort cancellation');
-  assert.equal(h.store.get('workspace:work').jobs[0].status,'in_progress');assert.ok(h.alarms.has('imagecrate-pending-downloads'));
-  await h.restartWorker();await eventually(()=>h.cancelled.length>=2,'worker restart retries its durable cancel intent');
-  Object.assign(h.downloads.get(id),{state:'complete',bytesReceived:3,totalBytes:3});
-  h.alarmEvent.emit({name:'imagecrate-pending-downloads'});
-  await eventually(()=>h.store.get('workspace:work').jobs[0].status==='complete','actual complete wins even after cancellation failure');
-  assert.equal(h.store.get('workspace:work').batch.transferBudget.consumedBytes,3);
+  assert.equal(terminal.jobs[0].ownershipMismatch,undefined);
 });
 
 test('native acceptance that never resolves stays unknown with one start and still permits unrelated workspace work',async t=>{
@@ -742,20 +578,19 @@ test('native acceptance that never resolves stays unknown with one start and sti
   assert.ok(h.alarms.has('imagecrate-pending-downloads'));assert.deepEqual(h.cancelled,[],'no unproven ID can be cancelled');
 });
 
-test('native late API rejection permits a fresh attempt without refunding previously unknown usage',async t=>{
+test('native late API rejection permits a fresh attempt',async t=>{
   const h=await browser(t,{messageTimeoutMs:120000});const urls=imageItems(h);const original=h.chrome.downloads.download;
   t.mock.timers.enable({apis:['setTimeout']});let reject;
   h.chrome.downloads.download=()=>new Promise((_,no)=>{reject=no;});
   const saving=h.send({type:'save',urls:[urls[0]],settings:{destination:'downloads',format:'original'}});
   await eventually(()=>Boolean(reject),'native API has not replied');t.mock.timers.tick(30000);
-  const unknown=await saving,deadline=unknown.data.batch.transferBudget.deadline;
+  const unknown=await saving;assert.equal(unknown.data.jobs[0].outcomeUnknown,true);
   reject(new Error('known rejection after delayed API response'));
   await eventually(()=>h.store.get('workspace:work').jobs[0].status==='interrupted','actual API rejection without acceptance evidence is known failure');
   assert.equal(h.store.get('workspace:work').jobs[0].outcomeUnknown,undefined);
-  assert.equal(h.store.get('workspace:work').batch.transferBudget.consumedBytes,MEDIA_LIMITS.original.maxBytes);
   h.chrome.downloads.download=original;
   const retry=await h.send({type:'retry'});assert.equal(retry.ok,true,retry.error);
-  assert.equal(retry.data.batch.transferBudget.deadline,deadline);assert.equal(retry.data.jobs[0].status,'in_progress');
+  assert.equal(retry.data.jobs[0].status,'in_progress');
 });
 
 for(const eventKind of ['created','filename'])test(`native ${eventKind} acceptance proof takes precedence over a contradictory API rejection`,async t=>{
@@ -774,10 +609,8 @@ for(const eventKind of ['created','filename'])test(`native ${eventKind} acceptan
   const accepted=await saving;assert.equal(accepted.ok,true,accepted.error);assert.equal(accepted.data.jobs[0].downloadId,95);
   assert.equal(accepted.data.jobs[0].downloadBinding.apiAccepted,false,'event proof is not mislabeled as an API acknowledgement');
   assert.equal(accepted.data.jobs[0].status,'in_progress');assert.equal(accepted.data.jobs[0].submission,undefined);
-  assert.equal(accepted.data.batch.transferBudget.reservedBytes,MEDIA_LIMITS.original.maxBytes);
   Object.assign(h.downloads.get(95),{state:'complete',bytesReceived:2,totalBytes:2});
   const complete=await h.send({type:'get'});assert.equal(complete.data.jobs[0].status,'complete');
-  assert.equal(complete.data.batch.transferBudget.consumedBytes,2);assert.equal(complete.data.batch.transferBudget.outputBytes,2);
 });
 
 test('native delayed filename events from an older same-URL download cannot bind to a new submission',async t=>{
@@ -849,9 +682,8 @@ test('native download ID zero participates in observation, alarms and Stop exact
   };
   const saved=await h.send({type:'save',urls:[urls[0]],settings:{destination:'downloads',format:'original'}});
   assert.equal(saved.ok,true,saved.error);assert.equal(saved.data.jobs[0].downloadId,0);assert.ok(h.alarms.has('imagecrate-pending-downloads'));
-  const state=nativeLimits(h);h.downloads.get(0).bytesReceived=11;
-  const stopped=await h.send({type:'get'});assert.equal(stopped.data.jobs[0].status,'interrupted');assert.deepEqual(h.cancelled,[0]);
-  assert.equal(stopped.data.batch.transferBudget.consumedBytes,11);assert.equal(state.jobs[0].downloadId,0);
+  const stopped=await h.send({type:'cancel'});assert.equal(stopped.data.jobs[0].status,'interrupted');assert.deepEqual(h.cancelled,[0]);
+  
 });
 
 test('toolbar opens and reuses a workspace without probing or requesting access to ungranted image hosts',async t=>{
@@ -2165,22 +1997,23 @@ test('an alarm reconciles a closed pending submission without UI polling and unr
   assert.equal(h.alarmCreates.length,1,'existing alarms keep their original wake-up time through all state writes');
   const state=h.store.get('workspace:work');state.jobs[0].submission.startedAt=Date.now()-31000;h.store.set('workspace:work',state);
   h.alarmEvent.emit({name:alarm.name});
-  await eventually(()=>h.store.get('workspace:work').jobs[0].outcomeUnknown===true,'the alarm records unknown acceptance without discarding evidence');
-  assert.ok(h.alarms.has(alarm.name),'unconfirmed native acceptance keeps its recovery alarm');
+  await eventually(()=>!h.store.has('workspace:work'),'the closed workspace gives up the unverifiable submission');
+  await eventually(()=>h.alarms.size===0,'nothing is left to recover');
   assert.deepEqual(h.requested,[]);
   assert.deepEqual(h.cancelled,[]);
 });
 
-test('worker startup keeps a closed unknown native submission and its alarm without authorizing a resend',async t=>{
+test('worker startup retires a closed unverifiable submission and its alarm without authorizing a resend',async t=>{
   const h=await browser(t,{withAlarms:true});pendingSubmission(h);
   await h.restartWorker();
   await eventually(()=>h.alarms.size === 1,'startup schedules the pending reconciliation even without get/polling');
   const state=h.store.get('workspace:work');state.closed=true;state.jobs[0].submission.startedAt=Date.now()-31000;h.store.set('workspace:work',state);
   h.tabs.delete(100);
   await h.restartWorker();
-  await eventually(()=>h.store.get('workspace:work').jobs[0].outcomeUnknown===true,'startup preserves the expired closed submission as unknown');
-  assert.equal(h.alarms.size,1,'unknown acceptance remains recoverable');
+  await eventually(()=>!h.store.has('workspace:work'),'the closed workspace gives up the unverifiable submission');
+  await eventually(()=>h.alarms.size===0,'nothing is left to recover');
   assert.deepEqual(h.requested,[]);
+  assert.deepEqual(h.cancelled,[]);
 });
 
 test('onCreated reconciles an unknown accepted ID after its workspace closes and preserves the completed file',async t=>{
@@ -2203,7 +2036,8 @@ test('onChanged for an unknown download ID wakes pending sessions after their po
   await eventually(()=>h.store.get('workspace:work')?.closed,'the original page no longer polls');
   const state=h.store.get('workspace:work');state.jobs[0].submission.startedAt=Date.now()-31000;h.store.set('workspace:work',state);
   h.changed.emit({id:999,filename:{current:'unrelated-file.png'}});
-  await eventually(()=>h.store.get('workspace:work').jobs[0].outcomeUnknown===true,'an unrelated event reconciles the pending submission without deleting unknown evidence');
+  await eventually(()=>!h.store.has('workspace:work'),'the closed workspace gives up the unverifiable submission');
+  await eventually(()=>h.alarms.size===0,'nothing is left to recover');
   assert.deepEqual(h.requested,[]);
   assert.deepEqual(h.cancelled,[]);
 });
@@ -2237,7 +2071,7 @@ test('a delayed filename decision preserves the completed Chrome basename and co
   assert.deepEqual(calls,[[{filename:'ImageCrate/Frozen/001_image.svg',conflictAction:'uniquify'}]]);
 });
 
-test('legacy Stop cancels a late accepted ID but unversioned retry requires a new explicit batch',async t=>{
+test('legacy Stop cancels a late accepted ID and the interrupted file can be retried',async t=>{
   const h=await browser(t,{withAlarms:true});const source=pendingSubmission(h);
   const stopped=await h.send({type:'cancel'});
   assert.equal(stopped.ok,true,stopped.error);
@@ -2257,7 +2091,7 @@ test('legacy Stop cancels a late accepted ID but unversioned retry requires a ne
   assert.equal(h.downloads.get(91).state,'interrupted');
   assert.deepEqual(h.store.get('workspace:work').selectedURLs,[source.url]);
   const retried=await h.send({type:'retry'});
-  assert.equal(retried.ok,false);assert.equal(h.requested.length,0);
+  assert.equal(retried.ok,true,retried.error);assert.equal(h.requested.length,1);
 });
 
 test('Stop preserves a late accepted file that Chrome has already completed',async t=>{
@@ -2353,4 +2187,77 @@ test('an explicit foreign workspace URL and a genuinely missing tab cannot be re
   await h.restartWorker();
   await eventually(()=>h.store.get('workspace:work')?.closed,'a missing tab is closed even when a stale context is listed');
   assert.equal(h.contextCalls.length,0);
+});
+
+test('Stop abandons a job whose Chrome history was erased, so saving, retrying and rescanning work again',async t=>{
+  const h=await browser(t,{withAlarms:true});const state=await nativeBatch(h);const id=state.jobs[0].downloadId;
+  h.downloads.delete(id);
+  assert.equal((await h.send({type:'get'})).data.jobs[0].outcomeUnknown,true);
+  const stopped=await h.send({type:'cancel'});
+  assert.equal(stopped.data.jobs[0].status,'interrupted');assert.equal(stopped.data.jobs[0].outcomeUnknown,undefined);
+  await eventually(()=>h.alarms.size===0,'the abandoned job no longer wakes the worker');
+  assert.equal((await h.send({type:'scan'})).ok,true);
+  const retried=await h.send({type:'retry'});assert.equal(retried.ok,true,retried.error);assert.equal(h.requested.length,2);
+});
+
+test('Stop abandons a submission that lost its ID when the worker stopped',async t=>{
+  const h=await browser(t);pendingSubmission(h,60000);
+  assert.equal((await h.send({type:'get'})).data.jobs[0].outcomeUnknown,true);
+  const stopped=await h.send({type:'cancel'});
+  assert.equal(stopped.data.jobs[0].status,'interrupted');assert.equal(stopped.data.jobs[0].submission,undefined);
+  assert.equal((await h.send({type:'get'})).data.jobs[0].status,'interrupted','normalization does not revive it');
+});
+
+test('a download accepted after Stop abandoned its pending API call is cancelled',async t=>{
+  const h=await browser(t,{messageTimeoutMs:120000});const urls=imageItems(h);
+  let now=Date.now();t.mock.method(Date,'now',()=>now);t.mock.timers.enable({apis:['setTimeout']});
+  let accept;h.chrome.downloads.download=()=>new Promise(resolve=>{accept=resolve;});
+  const saving=h.send({type:'save',urls:[urls[0]],settings:{destination:'downloads',format:'original'}});
+  await eventually(()=>Boolean(accept),'API called');await nextTurn();now+=30000;t.mock.timers.tick(30000);await saving;
+  assert.equal((await h.send({type:'cancel'})).data.jobs[0].status,'interrupted');
+  h.downloads.set(77,{id:77,url:urls[0],state:'in_progress'});accept(77);
+  await eventually(()=>h.cancelled.includes(77),'the late download does not continue');
+});
+
+test('a closed workspace gives up an unverifiable job and frees its slot and alarm',async t=>{
+  for(const setup of ['erased','no-id']) {
+    const h=await browser(t,{withAlarms:true});
+    if(setup==='erased') {const state=await nativeBatch(h);h.downloads.delete(state.jobs[0].downloadId);}
+    else pendingSubmission(h,60000);
+    h.closeWorkspace();
+    await eventually(()=>!h.store.has('workspace:work'),setup);
+    await eventually(()=>h.alarms.size===0,setup);
+  }
+});
+
+test('original saves are left to Chrome: paused, stalled, long and large downloads are never cancelled',async t=>{
+  const h=await browser(t);const state=await nativeBatch(h,2);const id=state.jobs[0].downloadId;
+  assert.equal(state.batch.transferBudget,undefined);
+  let now=Date.now();t.mock.method(Date,'now',()=>now);
+  for(const patch of [{paused:true,bytesReceived:1},{paused:false,bytesReceived:600*1024*1024,totalBytes:900*1024*1024}]) {
+    Object.assign(h.downloads.get(id),patch);now+=16*60000;
+    assert.equal((await h.send({type:'get'})).data.jobs[0].status,'in_progress');
+  }
+  h.complete(id);await eventually(()=>h.requested.length===2,'the batch continues after 15 minutes');
+  assert.deepEqual(h.cancelled,[]);
+});
+
+test('repeatedly saving large data URL images does not exhaust the session quota',async t=>{
+  const h=await browser(t);
+  for(let index=0;index<45;index++) {
+    const url=`data:image/png;base64,${String(index).padStart(4,'0')}${'A'.repeat(100*1024)}`;
+    const current=h.store.get('workspace:work');current.items=[{url}];h.store.set('workspace:work',current);
+    const saved=await h.send({type:'save',urls:[url],settings:{destination:'downloads',format:'original'}});
+    assert.equal(saved.ok,true,`${index}: ${saved.error}`);
+    h.downloads.get(saved.data.jobs[0].downloadId).state='complete';
+    assert.equal((await h.send({type:'get'})).data.jobs[0].status,'complete');
+  }
+  assert.ok(JSON.stringify(h.store.get('workspace:work')).length<500*1024);
+});
+
+test('a browser without the downloads API reports an interrupted job instead of crashing',async t=>{
+  const h=await browser(t);const urls=imageItems(h);delete h.chrome.downloads.download;
+  const saved=await h.send({type:'save',urls:[urls[0]],settings:{destination:'downloads',format:'original'}});
+  assert.equal(saved.ok,true,saved.error);
+  assert.equal(saved.data.jobs[0].status,'interrupted');assert.match(saved.data.jobs[0].error,/ZIP/);
 });

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createTransferBudget, reserveTransferAttempt, recordTransferBytes, settleTransferAttempt,
+import {createTransferBudget, reserveTransferAttempt, settleTransferAttempt,
   transferBudgetRemaining,transferOutputBudgetRemaining} from '../extension/transfer-budget.js';
 
 const reserve = (budget, attemptId = 'a1', logicalJobId = 'image', maxBytes = 10, now = 100) =>
@@ -13,9 +13,7 @@ test('whole attempt capacity is reserved before fetch and known actual bytes ref
   assert.equal(transferBudgetRemaining(reserved), 10);
   const second = reserve(reserved, 'b1', 'other');
   assert.throws(() => reserve(second, 'c1', 'third'), error => error.code === 'batch-byte-limit');
-  const progress = recordTransferBytes(second, {attemptId:'a1',bytesReceived:3});
-  assert.equal(recordTransferBytes(progress, {attemptId:'a1',bytesReceived:2}), progress);
-  const settled = settleTransferAttempt(progress, {attemptId:'a1',bytesReceived:3,outcome:'complete',outputBytes:17});
+  const settled = settleTransferAttempt(second, {attemptId:'a1',bytesReceived:3,outcome:'complete',outputBytes:17});
   assert.equal(settled.consumedBytes, 3); assert.equal(settled.reservedBytes, 10);
   assert.equal(settled.outputBytes, 17); assert.equal(transferBudgetRemaining(settled), 7);
   assert.equal(settleTransferAttempt(settled, {attemptId:'a1',bytesReceived:3,outputBytes:17}), settled);
