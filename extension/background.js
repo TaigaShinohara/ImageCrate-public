@@ -14,6 +14,7 @@ const ACCEPTANCE_TIMEOUT = 30000;
 const FILENAME_DECISION_TTL = 5 * 60 * 1000;
 const RECOVERY_ALARM = 'imagecrate-pending-downloads';
 const SCAN_TIMEOUT = 5000;
+const RETAINED_ITEMS = 2000;
 const workerInstance = crypto.randomUUID();
 // download() calls this worker is still waiting on, and those the user gave up.
 const awaitingAcceptance = new Set();
@@ -287,7 +288,19 @@ async function finishScan(sessionId, request, results) {
   const records = new Map(selectableItems(state).map(item=>[item.url,item]));
   // A work slice can consume only rejected/duplicate tokens. It has made
   // progress, but it must not erase the previous candidate page or selection.
-  if (!((result.workLimited || result.scanLimited) && !incoming.length)) state.items = incoming.slice(0,500);
+  if (request.continuation) {
+    // A continuation appends. Past the retention limits the oldest candidates
+    // leave first; selected ones survive in selectedItems below.
+    const merged=mergeItems(state.items,incoming);
+    const sessions=await all();
+    const others=sessions.filter(other=>other.id !== state.id);
+    const budget=Math.min(CANDIDATE_BYTE_LIMIT-others.reduce((bytes,other)=>bytes+serializedBytes(other.items),0),
+      SESSION_BYTE_LIMIT-serializedBytes(Object.fromEntries(others.map(other=>[PREFIX+other.id,other])))-serializedBytes({...state,items:[]})-65536);
+    let drop=Math.max(0,merged.length-RETAINED_ITEMS), bytes=serializedBytes(merged.slice(drop));
+    while (drop < merged.length-incoming.length && bytes > budget) bytes-=serializedBytes(merged[drop++])+1;
+    state.items=merged.slice(drop);
+    if (drop) result.notices=[...(result.notices || []),`保持できる上限のため、古い候補${drop}件を一覧から外しました。選択した画像は保持しています。`];
+  } else if (!((result.workLimited || result.scanLimited) && !incoming.length)) state.items = incoming.slice(0,500);
   for (const item of incoming) records.set(item.url,item);
   state.selectedItems = state.selectedURLs.filter(url=>!state.items.some(item=>item.url === url)).map(url=>records.get(url)).filter(Boolean);
   state.notices = result.notices || [];

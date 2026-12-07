@@ -35,7 +35,7 @@ Built from scratch using native Web APIs and Manifest V3, ImageCrate has **zero 
   - **Chrome Downloads**: Standard browser downloads into a custom subfolder (`ImageCrate/<Folder>/`).
   - **Folder Picker (File System Access API)**: Direct write into any selected local folder without polluting the browser download history.
   - **Zero-Dependency ZIP & Native Share**: Bundles selected images into a standard PKZIP 2.0 archive on the fly and integrates with the native iOS / Android Share Sheet (AirDrop, Save to Files, Google Drive, etc.).
-- **Client-Side Format Conversion**: Convert on the fly to **JPEG**, **PNG**, or **WebP** directly inside the browser using native Canvas/OffscreenCanvas APIs.
+- **Client-Side Format Conversion**: Convert on the fly to **JPEG**, **PNG**, or **WebP** directly inside the browser using native Canvas/OffscreenCanvas APIs. WebP is not offered where the browser cannot encode it (Safari).
 - **Safari Web Extension Support**: Ready for iOS and macOS Safari via standard Swift wrapper (`safari-web-extension-converter`).
 
 ---

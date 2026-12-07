@@ -2,7 +2,7 @@ import { fileLabel, extensionOf, matchesImage, summarizeJobs, formatBytes, publi
 import { getDirectory, putDirectory, deleteDirectory, getLastDestination, putLastDestination, getRememberDestination } from './directory-store.js';
 import { Gallery, candidateCatalog } from './gallery.js';
 import { writeImage, writeBlob } from './directory-writer.js';
-import { convertImage } from './image-converter.js';
+import { convertImage, canEncodeWebP } from './image-converter.js';
 import { createMediaOperation } from './media-reader.js';
 import { acquireMediaFetchLease, createPreviewController } from './preview-loader.js';
 import { ZipArchive } from './zip-writer.js';
@@ -214,7 +214,7 @@ async function scan(continuation=false) {
   try { await uiWrites.catch(()=>{});applyState(await send('scan',{continuation}));render();const added=state.scan?.addedURLs?.length || 0;
     $('message').textContent=state.scan?.workLimited ? '処理量で区切りました。「続きの候補」で再開できます。選択した画像は保持しています。'
       : state.scan?.scanLimited ? '取得の上限に達しました。取得済みの画像を確認してください。'
-      : continuation?`次の${state.items.length}件の候補を取得`
+      : continuation?`続きを取得 · 合計${state.items.length}件（追加${added}件）`
       : isInitial ? `${state.items.length}件の候補を取得`
       : added ? `${state.items.length}件の候補を取得 · 今回追加${added}件`
       : `${state.items.length}件の候補を取得`; }
@@ -626,6 +626,7 @@ $('choose-directory').addEventListener('click',()=>chooseDirectory().catch(setti
 $('directory-reconnect').addEventListener('click',reconnectDirectory);
 for(const mode of ['downloads','directory','zip'])$(`destination-${mode}`).addEventListener('change',()=>{if(!draft)return;draft.destination=mode;draft.directoryName=draftHandle?.name || '';renderDestination();});
 $('folder-name').addEventListener('input',()=>{if(draft){draft.folderName=$('folder-name').value;renderDestination();}});
+canEncodeWebP().then(supported=>{if(!supported)$('output-format').querySelector?.('option[value="webp"]')?.remove();});
 $('output-format').addEventListener('change',()=>{if(draft){draft.format=$('output-format').value;renderDestination();}});
 $('remember-destination').addEventListener('change',()=>{if(draft && draftRememberPolicy){draftRemember=$('remember-destination').checked;renderDestination();}});
 $('folder-reset').addEventListener('click',()=>{if(draft){draft.folderName=state.title;$('folder-name').value=draft.folderName;renderDestination();$('folder-name').focus();}});

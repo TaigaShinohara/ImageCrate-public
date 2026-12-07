@@ -1559,7 +1559,7 @@ test('a rejected storage write preserves the prior selection and all other UI fi
   assert.deepEqual(h.store.get('workspace:work'),before);
 });
 
-test('continuation replaces the page, preserves off-page selection and can save that selection',async t=>{
+test('continuation appends to earlier candidates and keeps the selection saveable',async t=>{
   const h=await browser(t);
   const urls=imageItems(h);
   await h.send({type:'ui',patch:{selectedURLs:[urls[0]]}});
@@ -1569,8 +1569,8 @@ test('continuation replaces the page, preserves off-page selection and can save 
   h.scriptResults.push({items:[next],notices:[],cursor:'next-cursor',hasMore:true,scanId:'scan1'});
   const scanned=await h.send({type:'scan',continuation:true});
   assert.equal(scanned.ok,true,scanned.error);
-  assert.deepEqual(scanned.data.items.map(item=>item.url),[next.url]);
-  assert.deepEqual(scanned.data.selectedItems.map(item=>item.url),[urls[0]]);
+  assert.deepEqual(scanned.data.items.map(item=>item.url),[...urls,next.url],'unselected earlier candidates remain');
+  assert.deepEqual(scanned.data.selectedItems,[]);
   assert.deepEqual(scanned.data.scan.addedURLs,[next.url]);
   assert.equal(h.scriptCalls.at(-1).args[0].cursor,'first-cursor');
   const saved=await h.send({type:'save',urls:[urls[0]],settings:{format:'original'}});
@@ -1653,10 +1653,12 @@ test('a quota-rejected continuation keeps its old page and can replay the uncomm
   const replayed=await h.send({type:'scan',continuation:true});
   assert.equal(replayed.ok,true,replayed.error);
   assert.equal(h.scriptCalls.at(-1).args[0].cursor,'before');
-  assert.equal(replayed.data.items[0].url,page.items[0].url);
-  assert.equal(replayed.data.items[0].type,'image/png','responsive source metadata is preserved');
-  assert.equal(replayed.data.items[0].groupId,'g1');
-  assert.deepEqual(replayed.data.selectedItems.map(item=>item.url),[urls[0]]);
+  const added=replayed.data.items.at(-1);
+  assert.equal(added.url,page.items[0].url);
+  assert.equal(added.type,'image/png','responsive source metadata is preserved');
+  assert.equal(added.groupId,'g1');
+  assert.equal(replayed.data.items.length,urls.length+1);
+  assert.deepEqual(replayed.data.selectedURLs,[urls[0]]);
 });
 
 test('unknown MIME retains the neutral extension and cannot suggest paths outside the frozen batch',async t=>{
