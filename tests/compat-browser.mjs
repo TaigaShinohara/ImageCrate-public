@@ -2,6 +2,7 @@
 // Testing 116 executable. Only a temp copy/profile and localhost fixture are used.
 // Uses --load-extension (available in 116), never CDP Extensions.loadUnpacked.
 import assert from 'node:assert/strict';
+import {forceUILanguage} from './helpers/japanese-ui.mjs';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -19,6 +20,7 @@ const output = process.env.QA_OUTPUT_DIR || scratch;
 const profile = join(scratch, 'profile');
 const downloads = join(scratch, 'downloads');
 await cp(join(repo, 'extension'), extension, { recursive: true });
+await forceUILanguage(extension);
 await mkdir(output, { recursive: true });
 await mkdir(downloads);
 await mkdir(join(profile, 'Default'), { recursive: true });

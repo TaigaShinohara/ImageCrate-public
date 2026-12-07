@@ -29,14 +29,15 @@ Built from scratch using native Web APIs and Manifest V3, ImageCrate has **zero 
 ## Key Features
 
 - **Accurate Image Discovery**: Collects regular `<img>`, `<picture>` sources, `srcset` candidates, lazy-loaded images, CSS backgrounds, and open shadow DOM / same-origin frames.
-- **Smart Ad & Tracker Filtering**: Shields against advertising networks, tracking pixels (1x1, beacon), and standard ad banner ratios by default, while preserving comics/webtoons and content graphics.
+- **Optional ad-like image filter** (off by default): hides images with a short side under 200px, ratios of 3:1 or more, most GIFs and ad-like URLs, while keeping tall comics and high-resolution images.
 - **Preview & Inspection**: Thumbnail grid with full-size zoom modal, 1:1 pixel inspection, candidate comparison, and touch gestures (swipe between images, double-tap zoom).
 - **Multiple Save Destinations**:
   - **Chrome Downloads**: Standard browser downloads into a custom subfolder (`ImageCrate/<Folder>/`).
   - **Folder Picker (File System Access API)**: Direct write into any selected local folder without polluting the browser download history.
   - **Zero-Dependency ZIP & Native Share**: Bundles selected images into a standard PKZIP 2.0 archive on the fly and integrates with the native iOS / Android Share Sheet (AirDrop, Save to Files, Google Drive, etc.).
 - **Client-Side Format Conversion**: Convert on the fly to **JPEG**, **PNG**, or **WebP** directly inside the browser using native Canvas/OffscreenCanvas APIs. WebP is not offered where the browser cannot encode it (Safari).
-- **Safari Web Extension Support**: Ready for iOS and macOS Safari via standard Swift wrapper (`safari-web-extension-converter`).
+- **Japanese and English UI**, following the browser language.
+- **Safari Web Extension project** for iOS 17.0+ and macOS 13.3+. Behaviour on real devices after enabling the extension has not been verified.
 
 ---
 
@@ -51,11 +52,10 @@ Built from scratch using native Web APIs and Manifest V3, ImageCrate has **zero 
 
 ### Safari on iOS / macOS
 
-1. Run `npm run safari:convert` to generate the Xcode project under `safari/ImageCrate`.
-2. Open `safari/ImageCrate/ImageCrate.xcodeproj` in Xcode.
-3. Select your device (iPhone / iPad or Mac) and press **Run** (`Cmd + R`).
-4. In iOS Settings → Safari → Extensions, enable **ImageCrate**.
-5. In Safari, tap the extension menu (puzzle icon) to launch ImageCrate.
+1. Open the committed `safari/ImageCrate/ImageCrate.xcodeproj` in Xcode (`npm run safari:convert` only generates it when it is missing).
+2. Set your own signing Team, choose a device or simulator and press **Run**.
+3. Enable **ImageCrate** in the Safari extension settings of iOS or macOS.
+4. Open it from Safari's extension menu. Safari has no downloads API, so the default destination is a ZIP file.
 
 ---
 
@@ -94,6 +94,8 @@ npm ci
 npm run test:browser
 npm run test:ux
 npm run test:security
+# Minimum version, with the official Chrome for Testing 116 executable
+CHROME_EXECUTABLE="/path/to/chrome" npm run test:compat
 ```
 
 ---

@@ -52,7 +52,10 @@ test('the store privacy policy matches on-device processing and the published co
 });
 
 test('store images use the exact dashboard sizes', async () => {
+  const english = Object.fromEntries(['01-choose-images', '02-inspect-image', '03-save-settings', '04-site-permission']
+    .map(name => [`../store/screenshots/en/${name}.png`, [1280, 800]]));
   const expected = {
+    ...english,
     '../store/screenshots/01-choose-images.png': [1280, 800],
     '../store/screenshots/02-inspect-image.png': [1280, 800],
     '../store/screenshots/03-save-settings.png': [1280, 800],

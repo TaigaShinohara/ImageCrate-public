@@ -5,17 +5,22 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
+import {forceUILanguage} from '../tests/helpers/japanese-ui.mjs';
 
 const {chromium} = await import('playwright');
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const store = join(repo, 'store');
-const shots = join(store, 'screenshots');
+// Japanese images are the default listing; English ones go to screenshots/en/.
+const languages = ['ja', 'en'];
+const shotsFor = language => language === 'ja' ? join(store, 'screenshots') : join(store, 'screenshots', language);
+const shotNames = ['01-choose-images.png', '02-inspect-image.png', '03-save-settings.png', '04-site-permission.png'];
+const text = {
+  ja: {title: '合成サンプル', alt: '合成図形', cross: '別の配信元の図形'},
+  en: {title: 'Synthetic sample', alt: 'Synthetic shape', cross: 'Shape from another host'},
+};
 const scratch = await mkdtemp(join(tmpdir(), 'imagecrate-store-assets-'));
 const extension = join(scratch, 'extension');
-const profile = join(scratch, 'profile');
 await cp(join(repo, 'extension'), extension, {recursive: true});
-await mkdir(profile, {recursive: true});
-await mkdir(shots, {recursive: true});
 const manifestPath = join(extension, 'manifest.json');
 const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
 manifest.host_permissions = ['http://127.0.0.1/*'];
@@ -59,8 +64,9 @@ const svg = (name) => {
   const rects = arts[name].map(shape => `<rect x="${shape.x}" y="${shape.y}" width="${shape.w}" height="${shape.h}" fill="${shape.fill}"/>`).join('');
   return `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480">${rects}</svg>`;
 };
-const cards = Object.keys(arts).map(name => `<img src="/art/${name}" alt="合成図形" width="640" height="480">`).join('');
-const pageFor = (body) => `<!doctype html><html lang="ja"><meta charset="utf-8"><title>合成サンプル</title><body>${body}</body></html>`;
+const cardsFor = (language, host = '') => Object.keys(arts).slice(0, host ? 4 : undefined)
+  .map(name => `<img src="${host}/art/${name}" alt="${text[language][host ? 'cross' : 'alt']}" width="640" height="480">`).join('');
+const pageFor = (language, body) => `<!doctype html><html lang="${language}"><meta charset="utf-8"><title>${text[language].title}</title><body>${body}</body></html>`;
 
 const serverModule = await import('node:http');
 const server = serverModule.createServer((request, response) => {
@@ -72,13 +78,9 @@ const server = serverModule.createServer((request, response) => {
     return;
   }
   response.setHeader('Content-Type', 'text/html; charset=utf-8');
-  if (url.pathname === '/cross') {
-    const host = `http://localhost:${server.address().port}`;
-    const remote = Object.keys(arts).slice(0, 4).map(name => `<img src="${host}/art/${name}" alt="別の配信元の図形" width="640" height="480">`).join('');
-    response.end(pageFor(remote));
-    return;
-  }
-  response.end(pageFor(cards));
+  const language = url.searchParams.get('lang') === 'en' ? 'en' : 'ja';
+  const host = url.pathname === '/cross' ? `http://localhost:${server.address().port}` : '';
+  response.end(pageFor(language, cardsFor(language, host)));
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
@@ -89,58 +91,68 @@ function pngSize(bytes) {
   return {width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20)};
 }
 
-let context;
-try {
-  context = await chromium.launchPersistentContext(profile, {
-    channel: process.env.CHROME_CHANNEL || 'chrome',
-    headless: true,
-    chromiumSandbox: true,
-    viewport: {width: 1280, height: 800},
-    deviceScaleFactor: 1,
-    ignoreDefaultArgs: ['--disable-extensions'],
-    args: ['--enable-unsafe-extension-debugging', '--hide-scrollbars', '--no-first-run'],
-  });
+const launch = directory => chromium.launchPersistentContext(directory, {
+  channel: process.env.CHROME_CHANNEL || 'chrome',
+  headless: true,
+  chromiumSandbox: true,
+  viewport: {width: 1280, height: 800},
+  deviceScaleFactor: 1,
+  ignoreDefaultArgs: ['--disable-extensions'],
+  args: ['--enable-unsafe-extension-debugging', '--hide-scrollbars', '--no-first-run'],
+});
+
+async function capture(language) {
+  const shots = shotsFor(language);
+  await mkdir(shots, {recursive: true});
+  const copy = join(scratch, `extension-${language}`);
+  await cp(extension, copy, {recursive: true});
+  await forceUILanguage(copy, language);
+  await context?.close();
+  context = await launch(join(scratch, `profile-${language}`));
   const browserSession = await context.browser().newBrowserCDPSession();
-  const {id} = await browserSession.send('Extensions.loadUnpacked', {path: extension});
+  const {id} = await browserSession.send('Extensions.loadUnpacked', {path: copy});
   let worker = context.serviceWorkers().find(item => item.url().includes(id));
   if (!worker) worker = await context.waitForEvent('serviceworker', {predicate: item => item.url().includes(id)});
-  const source = await context.newPage();
-  await source.goto(origin);
-  const tab = await worker.evaluate(async pageUrl => (await chrome.tabs.query({})).find(item => item.url === pageUrl), source.url());
-  const [manager] = await Promise.all([
-    context.waitForEvent('page'),
-    worker.evaluate(sourceTab => globalThis.__openWorkspace(sourceTab), tab),
-  ]);
-  await manager.setViewportSize({width: 1280, height: 800});
-  await manager.waitForFunction(() => document.querySelector('#message')?.textContent.includes('候補を取得'));
-  await manager.waitForFunction(() => [...document.querySelectorAll('.thumb img')].filter(image => image.complete && image.naturalWidth > 0).length >= 4);
+  const openFor = async path => {
+    const source = await context.newPage();
+    await source.goto(`${origin}${path}?lang=${language}`);
+    const tab = await worker.evaluate(async pageUrl => (await chrome.tabs.query({})).find(item => item.url === pageUrl), source.url());
+    const [page] = await Promise.all([
+      context.waitForEvent('page'),
+      worker.evaluate(sourceTab => globalThis.__openWorkspace(sourceTab), tab),
+    ]);
+    await page.setViewportSize({width: 1280, height: 800});
+    return page;
+  };
+  const shot = (page, name) => page.screenshot({path: join(shots, name), animations: 'disabled'});
+
+  const manager = await openFor('/');
+  await manager.waitForFunction(() => document.querySelectorAll('.image-select').length >= 6);
+  await manager.waitForFunction(() => [...document.querySelectorAll('.thumb img')].filter(image => image.complete && image.naturalWidth > 0).length >= 6);
   await manager.locator('.image-select').nth(0).check();
   await manager.locator('.image-select').nth(2).check();
   await manager.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
   await manager.mouse.move(24, 24);
-  await manager.screenshot({path: join(shots, '01-choose-images.png'), animations: 'disabled'});
+  await shot(manager, shotNames[0]);
   await manager.locator('.preview-open').first().click();
   await manager.waitForFunction(() => {
     const image = document.querySelector('#preview-stage img');
     return image?.complete && image.naturalWidth > 0;
   });
-  await manager.screenshot({path: join(shots, '02-inspect-image.png'), animations: 'disabled'});
+  await shot(manager, shotNames[1]);
   await manager.locator('#preview-close').click();
   await manager.locator('#destination-change').click();
   await manager.waitForSelector('#save-settings[open]');
-  await manager.screenshot({path: join(shots, '03-save-settings.png'), animations: 'disabled'});
+  await shot(manager, shotNames[2]);
 
-  const cross = await context.newPage();
-  await cross.setViewportSize({width: 1280, height: 800});
-  await cross.goto(`${origin}/cross`);
-  const crossTab = await worker.evaluate(async pageUrl => (await chrome.tabs.query({})).find(item => item.url === pageUrl), cross.url());
-  const [permissionPage] = await Promise.all([
-    context.waitForEvent('page'),
-    worker.evaluate(sourceTab => globalThis.__openWorkspace(sourceTab), crossTab),
-  ]);
-  await permissionPage.setViewportSize({width: 1280, height: 800});
+  const permissionPage = await openFor('/cross');
   await permissionPage.waitForFunction(() => document.querySelector('#preview-access:not([hidden]) .preview-access-grant'));
-  await permissionPage.screenshot({path: join(shots, '04-site-permission.png'), animations: 'disabled'});
+  await shot(permissionPage, shotNames[3]);
+}
+
+let context;
+try {
+  for (const language of languages) await capture(language);
 
   const iconBytes = (await readFile(join(repo, 'extension/icons/icon-128.png'))).toString('base64');
   const iconPage = await context.newPage();
@@ -187,18 +199,16 @@ try {
 
   const promo = await context.newPage();
   await promo.setViewportSize({width: 440, height: 280});
+  // The artwork has an opaque cream ground, so the tile continues that colour.
   await promo.setContent(`<!doctype html><meta charset="utf-8"><style>
     html,body{margin:0;width:440px;height:280px;overflow:hidden}
-    body{background:linear-gradient(145deg,#2a1d78 0%,#5a46d6 48%,#147a86 100%)}
-    img{position:absolute;left:120px;top:40px;width:200px;height:200px;filter:drop-shadow(0 16px 24px rgba(12,8,40,.45))}
-  </style><img alt="" src="data:image/png;base64,${iconBytes}">`);
+    body{background:#faead3;display:flex;flex-direction:column;align-items:center;justify-content:center;font:700 34px -apple-system,"Segoe UI",sans-serif;color:#5a341a}
+    img{width:200px;height:200px;-webkit-mask-image:radial-gradient(closest-side,#000 82%,transparent)}
+  </style><img alt="" src="data:image/png;base64,${iconBytes}"><div>ImageCrate</div>`);
   await promo.screenshot({path: join(store, 'promo-small-440x280.png'), animations: 'disabled'});
 
   const expected = {
-    [join(shots, '01-choose-images.png')]: [1280, 800],
-    [join(shots, '02-inspect-image.png')]: [1280, 800],
-    [join(shots, '03-save-settings.png')]: [1280, 800],
-    [join(shots, '04-site-permission.png')]: [1280, 800],
+    ...Object.fromEntries(languages.flatMap(language => shotNames.map(name => [join(shotsFor(language), name), [1280, 800]]))),
     [join(store, 'promo-small-440x280.png')]: [440, 280],
     [join(store, 'icon-128.png')]: [128, 128],
   };

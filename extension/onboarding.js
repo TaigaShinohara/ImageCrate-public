@@ -4,7 +4,6 @@ import {t} from './i18n.js';
 
 export const ONBOARDING_VERSION = 1;
 export const ONBOARDING_STORAGE_KEY = 'imagecrate.onboarding.v1';
-export const ONBOARDING_EVENTS_KEY = 'imagecrate.onboarding.events.v1';
 
 export const PAIN_OPTIONS = Object.freeze([
   {id:'noise', label:'広告や小さな画像が混ざって探しにくい', workspaceHint:'「広告除外」を押すと、広告らしい画像を隠せます', highlight:'#quick-ad-filter'},
@@ -89,23 +88,6 @@ export function saveOnboardingState(state, storage = globalThis.localStorage) {
   } catch {}
 }
 
-export function recordOnboardingEvent(event, storage = globalThis.localStorage) {
-  // Strictly local, non-PII event log (no URLs, no user identifiers, capped at 50 entries).
-  if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function') return;
-  try {
-    const existingRaw = storage.getItem(ONBOARDING_EVENTS_KEY);
-    const list = existingRaw ? JSON.parse(existingRaw) : [];
-    const safeList = Array.isArray(list) ? list.slice(-49) : [];
-    safeList.push({
-      type: String(event.type || 'unknown'),
-      pageId: String(event.pageId || ''),
-      pageIndex: Number.isSafeInteger(event.pageIndex) ? event.pageIndex : 0,
-      timestamp: Date.now(),
-    });
-    storage.setItem(ONBOARDING_EVENTS_KEY, JSON.stringify(safeList));
-  } catch {}
-}
-
 export function shouldAutoShowOnboarding({
   storage = globalThis.localStorage,
   search = globalThis.location?.search || '',
@@ -175,7 +157,6 @@ export function createOnboardingController({
     const page = PAGES[state.currentPage];
     const last = state.currentPage === PAGES.length - 1;
     saveOnboardingState(state, storage);
-    recordOnboardingEvent({type:'page_view', pageId:page.id, pageIndex:state.currentPage}, storage);
     dialog.dataset.pageId = page.id;
     els['sr-location'].textContent = t('{total}ページ中{n}ページ目', {n:state.currentPage + 1, total:PAGES.length});
     els.back.disabled = state.currentPage === 0;
@@ -216,7 +197,6 @@ export function createOnboardingController({
   function finish(skipped) {
     state.completed = true;
     saveOnboardingState(state, storage);
-    recordOnboardingEvent({type:skipped ? 'skip' : 'complete', pageId:dialog.dataset.pageId || '', pageIndex:state.currentPage}, storage);
     if (dialog.open) dialog.close();
     onComplete({completed:true, skipped, answers:{...state.answers}});
   }
