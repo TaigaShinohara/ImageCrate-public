@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
+import { reportPageState } from './helpers/page-state.mjs';
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const repo = fileURLToPath(new URL('../', import.meta.url));
@@ -833,10 +834,11 @@ try {
 } catch (error) {
   report.failure = error.stack || String(error);
   await writeFile(join(output, 'report.json'), JSON.stringify(report, null, 2)).catch(() => {});
+  await reportPageState(context);
   throw error;
 } finally {
   for (const response of held) response.destroy();
   await context?.close();
   await new Promise(resolve => server.close(resolve));
-  if (!process.env.QA_KEEP) await rm(scratch, { recursive: true, force: true });
+  if (!process.env.QA_KEEP) await rm(scratch, { recursive: true, force: true, maxRetries: 5 });
 }

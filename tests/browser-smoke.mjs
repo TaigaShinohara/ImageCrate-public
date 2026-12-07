@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createServer} from 'node:http';
 import {runFormatChecks} from './format-browser.mjs';
+import {reportPageState} from './helpers/page-state.mjs';
 const {chromium}=await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const repo=fileURLToPath(new URL('../',import.meta.url));
 const scratch=await mkdtemp(join(tmpdir(),'media-extension-qa-'));
@@ -644,4 +645,5 @@ try {
   assert.deepEqual(errors,[],'no uncaught page errors');
   console.log(`${productName} browser smoke PASS (isolated Chrome, local fixture). Native toolbar activeTab invocation and the macOS folder picker remain manual.`);
   if(process.env.QA_KEEP)console.log(`QA files retained locally: ${scratch}`);
-} finally {await context?.close();for(const record of priorityPreviewResponses)record.response.destroy();await new Promise(resolve=>server.close(resolve));if(!process.env.QA_KEEP)await rm(scratch,{recursive:true,force:true});}
+} catch(error) {await reportPageState(context);throw error;
+} finally {await context?.close();for(const record of priorityPreviewResponses)record.response.destroy();await new Promise(resolve=>server.close(resolve));if(!process.env.QA_KEEP)await rm(scratch,{recursive:true,force:true,maxRetries:5});}
