@@ -25,6 +25,11 @@ await writeFile(workerPath, (await readFile(workerPath, 'utf8'))
   .replace('let finished=false;', 'globalThis.__qaFilenameEvents ||= [];globalThis.__qaFilenameEvents.push(item);let finished=false;')
   .replace('if (alarm.name !== RECOVERY_ALARM)', 'globalThis.__qaAlarmEvents ||= [];globalThis.__qaAlarmEvents.push(alarm.name);if (alarm.name !== RECOVERY_ALARM)')
   + '\nglobalThis.__qaOpenWorkspace=openWorkspace;globalThis.__qaCollect=collect;globalThis.__qaSerial=serial;globalThis.__qaBudget={createTransferBudget,reserveTransferAttempt};\n');
+const decoderPath = join(extension, 'image-decoder.js'); // 一時的な計測
+const limitThrow = "throw new Error('画像の共有リソース上限に達しました。";
+const decoderSource = await readFile(decoderPath, 'utf8');
+assert.ok(decoderSource.includes(limitThrow));
+await writeFile(decoderPath, decoderSource.replace(limitThrow, "(globalThis.__qaLimit||=[]).push({key,global,own,value,owner:owner.slice(0,4),held:Object.values(ledger).filter(r=>r[key]).map(r=>[r.owner.slice(0,4),r[key]])});" + limitThrow));
 const manifestPath = join(extension, 'manifest.json');
 const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
 manifest.host_permissions = ['http://127.0.0.1/*'];
