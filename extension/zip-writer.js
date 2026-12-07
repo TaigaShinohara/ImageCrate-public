@@ -19,9 +19,13 @@ export function crc32(bytes, previous = 0) {
   return (crc ^ -1) >>> 0;
 }
 
-export async function computeBlobCrc32(blob) {
-  const buffer = await blob.arrayBuffer();
-  return crc32(new Uint8Array(buffer));
+// Read in slices so a large entry is never duplicated in memory as a whole.
+export async function computeBlobCrc32(blob, sliceBytes = 4 * 1024 * 1024) {
+  let crc = 0;
+  for (let offset = 0; offset < blob.size; offset += sliceBytes) {
+    crc = crc32(new Uint8Array(await blob.slice(offset, offset + sliceBytes).arrayBuffer()), crc);
+  }
+  return crc;
 }
 
 const encoder = new TextEncoder();

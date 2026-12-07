@@ -3,11 +3,11 @@ import { getDirectory, putDirectory, deleteDirectory, getLastDestination, putLas
 import { Gallery, candidateCatalog } from './gallery.js';
 import { writeImage, writeBlob } from './directory-writer.js';
 import { convertImage } from './image-converter.js';
-import { createMediaOperation, openMediaReader } from './media-reader.js';
+import { createMediaOperation } from './media-reader.js';
 import { acquireMediaFetchLease, createPreviewController } from './preview-loader.js';
-import { resolveImageFilename } from './image-format.js';
 import { ZipArchive } from './zip-writer.js';
-import { shareOrDownloadZip } from './web-share.js';
+import { createZipDelivery, fitsZip, readOriginalBlob, zipByteLimit } from './zip-save.js';
+import { canShareFiles } from './web-share.js';
 import { createOnboardingController, getPainOption, shouldAutoShowOnboarding } from './onboarding.js';
 
 const KIND = 'images';
@@ -28,6 +28,9 @@ let batchDirectoryHandle = null, batchDirectoryPermission = 'prompt';
 let settingsWrites = Promise.resolve();
 let closingSettings = false;
 let onboardingHint = '';
+// Jobs already inside a ZIP that has not been handed over yet, and that handover.
+const zipStaged = new Map();
+let zipDelivery = null;
 
 // A converted download owns its Blob URL until Chrome reports a terminal state.
 const convertedURLs = new Map();
@@ -42,7 +45,10 @@ async function send(type, extra = {}) {
   return response.data;
 }
 function error(error) { $('error').textContent=publicError(error); $('error').hidden=false; }
-function clearError() { $('error').hidden=true; }
+function clearError() { $('error').hidden=true; $('save-error').hidden=true; saveStatus(''); }
+// Results of the footer's save controls are reported next to those controls.
+function saveError(error) { $('save-error').textContent=publicError(error); $('save-error').hidden=false; }
+function saveStatus(text) { $('save-status').textContent=text; $('save-status').hidden=!text; }
 function element(tag, cls, text) { const e = document.createElement(tag); if(cls)e.className=cls; if(text !== undefined)e.textContent=text; return e; }
 function icon(name) {
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
@@ -109,6 +115,7 @@ function jobLabel(job) {
   if (job.status === 'complete') return `保存完了${job.typeKnown===false?' · 形式不明':''}${job.actualFilename?' · '+job.actualFilename.split(/[\\/]/).pop():''}`;
   if (job.status === 'interrupted') return `中断 · ${job.error || '再試行できます'}`;
   if (job.status === 'queued') return '順番待ち';
+  if (zipStaged.has(job.id)) return 'ZIPに追加済み · 保存待ち';
   if(state.batch?.format && state.batch.format !== 'original' && !hasDownloadId(job)) return `変換・保存中 · ${formatBytes(job.bytesReceived)}`;
   return `保存中 · ${formatBytes(job.bytesReceived)}${job.totalBytes > 0 ? ' / '+formatBytes(job.totalBytes) : ''}`;
 }
@@ -162,7 +169,7 @@ function updateSummary() {
   $('batch').textContent=batch.total ? `今回 ${batch.total}件中 ${batch.complete}件保存完了 · ${batch.interrupted}件中断${batch.active ? ` · ${batch.active}件処理中` : ''}` : '';
   $('batch-panel').hidden=!batch.total;
   $('batch-progress').max=batch.total || 1;
-  $('batch-progress').value=batch.complete + batch.interrupted;
+  $('batch-progress').value=batch.complete + batch.interrupted + state.jobs.filter(job=>job.status==='in_progress'&&zipStaged.has(job.id)).length;
   $('batch-progress').setAttribute('aria-valuetext',`${batch.total}件中 ${batch.complete}件保存完了、${batch.interrupted}件中断`);
   $('footer').dataset.batchState=batch.active ? 'active' : batch.interrupted ? 'interrupted' : batch.total ? 'complete' : '';
   $('cancel').hidden=!batch.active;
@@ -241,7 +248,7 @@ async function saveURLs(urls) {
       requestPending=false;await runManagedBatch(state.batch.destination === 'directory' ? directoryHandle : null);
     }
   } catch(e) {
-    error(e);
+    saveError(e);
     if(requiresWorkspace(state?.batch) && summarizeJobs(state.jobs).active && !managedRunning) await interruptManagedJobs(publicError(e)).catch(()=>{});
   } finally {requestPending=false;updateSummary();}
 }
@@ -259,8 +266,8 @@ async function jobAction(type) {
     try {
       batchDirectoryPermission=await permission;
       if(batchDirectoryPermission !== 'granted') throw new Error('今回の保存先への書き込みが許可されませんでした。中断分はそのまま残っています。');
-      $('message').textContent='今回の保存先への書き込みを許可しました。「中断分を再試行」で保存を再開できます。';
-    } catch(e) {error(e);} finally {requestPending=false;updateSummary();}
+      saveStatus('今回の保存先への書き込みを許可しました。「中断分を再試行」で保存を再開できます。');
+    } catch(e) {saveError(e);} finally {requestPending=false;updateSummary();}
     return;
   }
   const permission=managed ? requestImageAccess(state.jobs.filter(j=>j.status === 'interrupted').map(j=>j.url)) : Promise.resolve(true);
@@ -276,7 +283,7 @@ async function jobAction(type) {
     }
     applyState(await send(type));
     if(managed) {requestPending=false;await runManagedBatch(handle);}
-  } catch(e) {error(e);} finally {requestPending=false;updateSummary();}
+  } catch(e) {saveError(e);} finally {requestPending=false;updateSummary();}
 }
 
 function requestImageAccess(urls) {
@@ -413,28 +420,34 @@ async function managedState(type,extra={},operation) {
   const pending=send(type,extra).then(next=>{applyState(next);return next;});
   try{return await operation.wait(pending);}finally{if(owned)operation.dispose();}
 }
-async function readOriginalBlob(url, filename, options = {}) {
-  const { operation, onProgress, onBytes, fetchImpl = fetch } = options;
-  operation.check();
-  const source = await openMediaReader(url, { ...options, operation, onProgress, onBytes, fetchImpl });
-  const chunks = [];
-  let chunk;
-  while (!(chunk = await source.read()).done) {
-    chunks.push(chunk.value);
-  }
-  const blob = new Blob(chunks, { type: source.mime || 'application/octet-stream' });
-  const prefix = chunks[0]?.subarray(0, 64) || new Uint8Array(0);
-  const resolved = resolveImageFilename(filename, source.mime, prefix);
-  return {
-    blob,
-    bytesReceived: source.bytesReceived,
-    filename: resolved.filename,
-    formatKnown: resolved.known
+// Keeps the finished ZIP until it is handed over or the user stops. Returns
+// whether the staged images may be reported as saved.
+async function deliverZip(blob,filename,count,signal) {
+  const sharing=canShareFiles();
+  const messages={
+    ready:`ZIP（${count}件）を作成しました。まだ保存していません。「ZIPを保存・共有」を押してください。`,
+    working:'ZIPの保存先を開いています…',
+    cancelled:'共有を閉じたため、まだ保存していません。もう一度保存できます。やめる場合は「保存を停止」を押してください。',
+    blocked:'まだ保存していません。「ZIPを保存・共有」をもう一度押してください。',
+    downloaded:'ダウンロードを開始しました。ファイルを確認できたら「保存できた」を押してください。見つからない場合は、もう一度保存できます。'
   };
+  const delivery=createZipDelivery({blob,filename,signal,onState:(name,failure)=>{
+    if(name==='failed')saveError(failure);else saveStatus(messages[name]);
+    $('zip-confirm').hidden=!delivery.downloaded;
+    $('zip-deliver').textContent=delivery.downloaded?'もう一度ダウンロード':'ZIPを保存・共有';
+  }});
+  zipDelivery=delivery;
+  $('zip-confirm').hidden=true;$('zip-deliver').textContent='ZIPを保存・共有';$('zip-delivery').hidden=false;
+  saveStatus(messages.ready);
+  // A download needs no activation. Sharing does, and a long save outlives it.
+  if(!signal.aborted&&(!sharing||navigator.userActivation?.isActive))void delivery.attempt();
+  try {return await delivery.done;}
+  finally {zipDelivery=null;$('zip-delivery').hidden=true;saveStatus('');}
 }
 async function runManagedBatch(handle) {
   managedRunning=true;managedController=new AbortController();$('cancel').disabled=false;updateSummary();
-  gallery.suspendPreviews();
+  gallery.suspendPreviews({keepShown:true});
+  zipStaged.clear();
   const controller=managedController,batchId=state.batch.id;
   let updates=Promise.resolve(),progressQueued=null,progressTask=null;
   const report=update=> {
@@ -450,7 +463,7 @@ async function runManagedBatch(handle) {
         await managedState('managed-update',{batchId,updates:[latest]});
       }
     })();
-    updates=progressTask.catch(e=>{progressQueued=null;controller.abort();error(e);}).finally(()=>{progressTask=null;});
+    updates=progressTask.catch(e=>{progressQueued=null;controller.abort();saveError(e);}).finally(()=>{progressTask=null;});
   };
   try {
     const batch={...state.batch};
@@ -460,6 +473,21 @@ async function runManagedBatch(handle) {
       try{folder=await preparation.wait(handle.getDirectoryHandle(batch.folderName,{create:true}));}finally{preparation.dispose();}
     }
     const zipArchive = batch.destination === 'zip' ? new ZipArchive() : null;
+    const zipLimit=zipByteLimit();let zipBytes=0,zipFull=0;
+    // Adding to the archive is not saving: the job stays in progress until the
+    // whole ZIP has been handed over.
+    const stage=async(job,filename,data,details,settle)=>{
+      await settle('complete',data.size);
+      await zipArchive.addFile(filename,data);
+      zipBytes+=data.size;zipStaged.set(job.id,{id:job.id,status:'complete',...details,filename,actualFilename:filename});
+      await report({id:job.id,status:'in_progress',bytesReceived:details.bytesReceived});
+    };
+    const overflow=async(job,size,settle)=>{
+      if(fitsZip(zipBytes,size,zipLimit))return false;
+      zipFull=state.jobs.filter(other=>['queued','in_progress'].includes(other.status)&&!zipStaged.has(other.id)).length;
+      await settle('interrupted');
+      return true;
+    };
     for(const job of [...state.jobs].filter(j=>j.status === 'queued')) {
       if(controller.signal.aborted) break;
       let lastProgress=0,sourceBytes=0,operation,blob,reserved=false,reservationKnown=false,fileCommitted=false,resourcesSettled,fetchLease;
@@ -496,9 +524,8 @@ async function runManagedBatch(handle) {
           sourceBytes=Math.max(sourceBytes,blob.sourceBytes||0);
           if(controller.signal.aborted) throw new DOMException('停止しました。','AbortError');
           if(zipArchive) {
-            await zipArchive.addFile(job.filename, blob);
-            fileCommitted=true;await settle('complete',blob.size);
-            await report({id:job.id,status:'complete',bytesReceived:sourceBytes,typeKnown:true,actualFilename:job.filename});
+            if(await overflow(job,blob.size,settle))break;
+            await stage(job,job.filename,blob,{bytesReceived:sourceBytes,typeKnown:true},settle);
           } else if(folder) {
             // Local output is a separate accounting unit, not a second network
             // transfer of the original source bytes.
@@ -533,10 +560,9 @@ async function runManagedBatch(handle) {
           }
         } else if(zipArchive) {
           const result=await readOriginalBlob(job.url,job.filename,options);
-          sourceBytes=result.bytesReceived;fileCommitted=true;
-          await zipArchive.addFile(result.filename, result.blob);
-          await settle('complete',result.bytesReceived);
-          await report({id:job.id,status:'complete',...result,typeKnown:result.formatKnown,actualFilename:result.filename});
+          sourceBytes=result.bytesReceived;
+          if(await overflow(job,result.blob.size,settle))break;
+          await stage(job,result.filename,result.blob,{bytesReceived:sourceBytes,typeKnown:result.formatKnown},settle);
         } else {
           const result=await writeImage(folder,job.filename,job.url,options);
           sourceBytes=result.bytesReceived;fileCommitted=true;await settle('complete',result.bytesReceived);
@@ -545,7 +571,8 @@ async function runManagedBatch(handle) {
       } catch(e) {
         resourcesSettled=e.resourcesSettled;
         sourceBytes=Math.max(sourceBytes,Number.isSafeInteger(e.bytesReceived)?e.bytesReceived:0);
-        const uncertain=Boolean(e.outcomeUnknown || fileCommitted || reserved&&!reservationKnown);
+        // Nothing of a ZIP exists outside this page, so its outcome is never in doubt.
+        const uncertain=!zipArchive&&Boolean(e.outcomeUnknown || fileCommitted || reserved&&!reservationKnown);
         if(uncertain)controller.abort();
         const reason=uncertain?'書き込みの結果を確認できません。保存先のファイルを確認してから新しい保存として準備してください。'
           :controller.signal.aborted?'停止しました。中断分を再試行できます。':e.name==='NotFoundError'?'保存先が見つかりません。保存先を選び直して、中断分を新しい保存として準備してください。':publicError(e);
@@ -572,15 +599,23 @@ async function runManagedBatch(handle) {
       }
     }
     await updates;
-    if(zipArchive && zipArchive.entries.length > 0 && !controller.signal.aborted) {
-      const zipBlob = zipArchive.generate();
-      const zipName = `${batch.folderName || 'ImageCrate'}.zip`;
-      await shareOrDownloadZip(zipBlob, zipName);
-      $('message').textContent = `ZIPファイル（${zipArchive.entries.length}件）を保存しました。`;
+    if(zipArchive) {
+      let delivered=false;
+      if(zipStaged.size && !controller.signal.aborted) {
+        updateSummary();
+        delivered=await deliverZip(zipArchive.generate(),`${batch.folderName || 'ImageCrate'}.zip`,zipStaged.size,controller.signal);
+      }
+      if(delivered) {
+        const saved=[...zipStaged.values()];zipStaged.clear();
+        await managedState('managed-update',{batchId,updates:saved});
+        saveStatus(`ZIPファイル（${saved.length}件）を保存しました。${zipFull?`容量の上限を超える${zipFull}件は「中断分を再試行」で次のZIPに保存できます。`:''}`);
+      }
+      if(!delivered) await interruptManagedJobs(controller.signal.aborted?'停止しました。中断分を再試行できます。':'ZIPに保存できませんでした。中断分を再試行できます。');
+      else if(zipFull) await interruptManagedJobs('1つのZIPの容量上限に達しました。このZIPに入らなかった画像は、再試行で次のZIPに保存できます。');
     }
     if(controller.signal.aborted) await interruptManagedJobs('停止しました。中断分を再試行できます。');
-  } catch(e) {const reason=e.name==='NotFoundError'?'保存先フォルダが見つかりません。保存先を選び直して、中断分を新しい保存として準備してください。':publicError(e);error(new Error(reason));await interruptManagedJobs(reason).catch(()=>{});}
-  finally {managedRunning=false;managedController=null;$('cancel').disabled=false;updateSummary();if(!document.hidden)gallery.resumePreviews();}
+  } catch(e) {const reason=e.name==='NotFoundError'?'保存先フォルダが見つかりません。保存先を選び直して、中断分を新しい保存として準備してください。':publicError(e);saveError(new Error(reason));await interruptManagedJobs(reason).catch(()=>{});}
+  finally {zipStaged.clear();managedRunning=false;managedController=null;$('cancel').disabled=false;updateSummary();if(!document.hidden)gallery.resumePreviews();}
 }
 
 $('destination-change').addEventListener('click',openSettings);
@@ -596,6 +631,8 @@ $('remember-destination').addEventListener('change',()=>{if(draft && draftRememb
 $('folder-reset').addEventListener('click',()=>{if(draft){draft.folderName=state.title;$('folder-name').value=draft.folderName;renderDestination();$('folder-name').focus();}});
 window.addEventListener('beforeunload',event=>{if(managedRunning || requiresWorkspace(state?.batch) && summarizeJobs(state.jobs).active){event.preventDefault();event.returnValue='';}});
 $('source').addEventListener('click',()=>send('source').catch(error));$('scan').addEventListener('click',()=>scan(false));$('next-page').addEventListener('click',()=>scan(true));
+$('zip-deliver').addEventListener('click',()=>void zipDelivery?.attempt());
+$('zip-confirm').addEventListener('click',()=>zipDelivery?.confirm());
 $('retry').addEventListener('click',()=>jobAction('retry'));$('cancel').addEventListener('click',()=>jobAction('cancel'));
 $('prepare-failed').addEventListener('click',async()=>{
   if(isBusy())return;

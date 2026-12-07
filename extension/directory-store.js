@@ -67,7 +67,7 @@ export async function getRememberDestination() {
 export async function getLastDestination() {
   if (!(await getRememberDestination()).remember) return null;
   const stored = await access('last-destination', 'readonly', store => store.get('last-destination'));
-  if (stored && ['directory','downloads'].includes(stored.destination)) {
+  if (stored && ['directory','downloads','zip'].includes(stored.destination)) {
     return {handle:stored.handle || null, destination:stored.destination};
   }
   const handle = await getDirectory('last');
@@ -75,7 +75,7 @@ export async function getLastDestination() {
 }
 
 export async function putLastDestination({handle = null, destination} = {}, policyChange = {}) {
-  if (!['directory','downloads'].includes(destination) || (destination === 'directory' && !handle)) {
+  if (!['directory','downloads','zip'].includes(destination) || (destination === 'directory' && !handle)) {
     throw new Error('保存先の設定が不正です。もう一度フォルダを選んでください。');
   }
   const explicit = Object.hasOwn(policyChange,'remember');

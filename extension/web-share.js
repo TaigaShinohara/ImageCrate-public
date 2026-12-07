@@ -13,8 +13,10 @@ export function canShareFiles() {
   }
 }
 
+// The browser reports neither success nor failure of an anchor download. The
+// URL stays valid until the caller releases it, so the file can be saved again.
 export function downloadBlob(blob, filename) {
-  if (typeof document === 'undefined') return;
+  if (typeof document === 'undefined') throw new Error('このブラウザではZIPを保存できません。');
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
@@ -22,10 +24,9 @@ export function downloadBlob(blob, filename) {
   anchor.rel = 'noopener';
   document.body.appendChild(anchor);
   anchor.click();
-  setTimeout(() => {
-    try { anchor.remove(); } catch {}
-    try { URL.revokeObjectURL(url); } catch {}
-  }, 1500);
+  anchor.remove();
+  let released = false;
+  return {release() { if (released) return; released = true; URL.revokeObjectURL(url); }};
 }
 
 export async function shareOrDownloadZip(blob, filename = 'ImageCrate.zip') {
@@ -44,14 +45,18 @@ export async function shareOrDownloadZip(blob, filename = 'ImageCrate.zip') {
       return { ok: true, method: 'share', bytes: blob.size };
     } catch (error) {
       // If the user cancelled/closed the native share sheet, do not trigger fallback download
-      if (error && (error.name === 'AbortError' || error.message?.includes('abort') || error.message?.includes('cancel'))) {
+      if (error?.name === 'AbortError') {
         return { ok: false, aborted: true, method: 'share', bytes: blob.size };
+      }
+      // The click that started a long save has expired. A new click can share.
+      if (error?.name === 'NotAllowedError') {
+        return { ok: false, needsGesture: true, method: 'share', bytes: blob.size };
       }
       // For other share errors, fall through to browser download fallback
     }
   }
 
-  // Fallback: trigger browser download
-  downloadBlob(blob, filename);
-  return { ok: true, method: 'download', bytes: blob.size };
+  // Fallback: start a browser download whose outcome only the user can see.
+  const download = downloadBlob(blob, filename);
+  return { ok: true, method: 'download', bytes: blob.size, release: download.release };
 }
