@@ -11,6 +11,16 @@ const safariDir = resolve(rootDir, 'safari');
 
 console.log('ImageCrate: Safari Web Extension conversion tool');
 
+// The committed project holds hand-edited settings (resources, versions, OS floors,
+// host app screens), so it is never regenerated over.
+const projectDir = resolve(safariDir, 'ImageCrate');
+if (existsSync(projectDir)) {
+  console.log(`Safari project already exists at "${projectDir}". Nothing was changed.`);
+  console.log('It references extension/ directly. Run "npm run check" to find files missing from the project.');
+  console.log('  open safari/ImageCrate/ImageCrate.xcodeproj');
+  process.exit(0);
+}
+
 // 1. Check if xcrun and safari-web-extension-converter are available
 const probe = spawnSync('xcrun', ['--find', 'safari-web-extension-converter'], { encoding: 'utf8' });
 if (probe.status !== 0 || !probe.stdout?.trim()) {
@@ -35,7 +45,6 @@ const args = [
   '--swift',
   '--no-open',
   '--no-prompt',
-  '--force',
 ];
 
 const result = spawnSync('xcrun', args, { encoding: 'utf8' });

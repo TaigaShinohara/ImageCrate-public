@@ -2,7 +2,6 @@
 //  AppDelegate.swift
 //  macOS (App)
 //
-//  Created by 篠原大河 on 2026/11/03.
 //
 
 import Cocoa
