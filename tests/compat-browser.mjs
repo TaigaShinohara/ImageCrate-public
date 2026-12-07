@@ -26,6 +26,9 @@ await mkdir(downloads);
 await mkdir(join(profile, 'Default'), { recursive: true });
 await writeFile(join(profile, 'Default', 'Preferences'), JSON.stringify({ download: { default_directory: downloads, prompt_for_download: false } }));
 const workerPath = join(extension, 'background.js');
+// TEMP-DIAG
+await writeFile(workerPath, (await readFile(workerPath, 'utf8'))
+  .replace("let finished=false;\n  const suggest=value=>{", "(globalThis.__diag??=[]).push({at:Date.now(),item:{id:item.id,filename:item.filename,url:item.url,mime:item.mime,startTime:item.startTime,by:item.byExtensionId},entries:[...submissions.values()].map(e=>({downloadId:e.downloadId,url:e.job.submission?.url,filename:e.job.filename}))});\n  let finished=false;\n  const suggest=value=>{(globalThis.__diag??=[]).push({suggest:value??null});"));
 await writeFile(workerPath, await readFile(workerPath, 'utf8') + `
 globalThis.__openWorkspace=openWorkspace;
 globalThis.__compatEvents=[];
@@ -262,6 +265,7 @@ try {
     const job = result.jobs[0];
     const download = await worker.evaluate(async id => (await chrome.downloads.search({ id }))[0], job.downloadId);
     assert.equal(download.state, 'complete');
+    console.log('DIAG', JSON.stringify(await worker.evaluate(() => globalThis.__diag || [])), JSON.stringify(download), JSON.stringify(job)); // TEMP-DIAG
     assert.equal(download.filename, join(downloads, job.filename), 'normal Chrome uses the extension\'s requested MIME-resolved path');
     assert.equal(job.actualFilename, download.filename.split(/[\\/]/).pop(),'session retains only the actual basename while raw Chrome filename still proves the complete requested path');
     const bytes = await readFile(download.filename);
