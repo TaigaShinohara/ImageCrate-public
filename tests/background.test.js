@@ -1612,6 +1612,21 @@ test('extensionless original downloads use MIME before download() resolves witho
   assert.notEqual(next.data.jobs[0].downloadId,saved.data.jobs[0].downloadId);
 });
 
+test('a filename event that beats download() keeps the requested path although Chrome offers its default name',async t=>{
+  const h=await browser(t);const urls=imageItems(h);let accept,options;const calls=[];
+  h.chrome.downloads.download=value=>{options=value;return new Promise(resolve=>{accept=resolve;});};
+  const saving=h.send({type:'save',urls:[urls[0]],settings:{destination:'downloads',format:'original',folderName:'Kept'}});
+  await eventually(()=>Boolean(accept),'native submission is pending');
+  const item={id:90,url:options.url,filename:'server-default.png',byExtensionId:'test',startTime:new Date().toISOString(),
+    state:'in_progress',bytesReceived:1,totalBytes:10,mime:'image/png'};
+  h.downloads.set(90,item);
+  h.determining.emit(structuredClone(item),(...args)=>calls.push(args));
+  await eventually(()=>calls.length > 0,'filename event is answered before the API resolves');
+  assert.match(calls[0][0]?.filename || '',/^ImageCrate\/Kept\/001_/);
+  accept(90);
+  const saved=await saving;assert.equal(saved.data.jobs[0].downloadId,90);assert.equal(saved.data.jobs[0].acceptanceConflict,undefined);
+});
+
 test('filename decisions touch only owned jobs and invoke suggest exactly once for unrelated downloads',async t=>{
   const h=await browser(t);
   for(const item of [
