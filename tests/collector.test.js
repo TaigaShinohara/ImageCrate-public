@@ -318,7 +318,8 @@ test('data byte and long URL limits remain bounded while later HTTP candidates a
 });
 test('the injected function runs from its serialized source without module bindings', () => {
   const doc = documentFor([img('serialized.png')]);
-  const context = { document: doc, URL, setTimeout, clearTimeout };
+  // A frozen clock keeps a loaded machine from splitting this into work slices.
+  const context = { document: doc, URL, setTimeout, clearTimeout, performance: { now: () => 0 } };
   const result = vm.runInNewContext(`(${collect.toString()})()`, context);
   assert.equal(result.items[0].url, 'https://example.test/gallery/serialized.png');
   vm.runInNewContext(`(${collect.toString()})({dispose:true,cursor:${JSON.stringify(result.retryCursor)}})`, context);

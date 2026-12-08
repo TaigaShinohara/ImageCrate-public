@@ -2296,3 +2296,20 @@ test('a delivered ZIP segment gives the remaining images a fresh budget and keep
   assert.equal(budget.logicalAttempts[second.logicalJobId],1);
   assert.equal(retried.data.batch.zipNext,undefined);
 });
+
+test('Stop ends a wait for native acceptance instead of queueing behind it',async t=>{
+  const h=await browser(t,{messageTimeoutMs:120000});const urls=imageItems(h);
+  let starts=0;h.chrome.downloads.download=()=>{starts++;return new Promise(()=>{});};
+  const saving=h.send({type:'save',urls:[urls[0]],settings:{destination:'downloads',format:'original'}});
+  await eventually(()=>starts===1,'one native API call started');
+  const stopped=await h.send({type:'cancel'});
+  assert.equal(stopped.ok,true,stopped.error);assert.equal((await saving).ok,true);
+  assert.equal(stopped.data.jobs[0].cancelRequested,true);
+  assert.equal(stopped.data.jobs[0].status,'in_progress','one Stop does not abandon an unaccepted download');
+});
+
+test('a status poll with nothing new does not rewrite the session',async t=>{
+  const h=await browser(t);imageItems(h);
+  const first=(await h.send({type:'get'})).data.revision;
+  assert.equal((await h.send({type:'get'})).data.revision,first);
+});

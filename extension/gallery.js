@@ -216,7 +216,7 @@ export class Gallery {
         const element=node('div','preview-access-item'),info=node('div','preview-access-info');element.dataset.host=key;
         const source=node('p','preview-access-source'),scope=node('p','preview-access-scope'),message=node('p','preview-access-message');
         scope.id=`preview-access-scope-${++this.previewSequence}`;message.setAttribute('role','status');
-        scope.textContent=t('この配信元の全パス・全ポートへのアクセスが対象です。サイトのログイン状態を使って画像を取得します。');
+        scope.textContent=t('この配信元の全パス・全ポートへのアクセスが対象です。別サイトの画像のプレビューにはログイン状態を使いません。保存では使うことがあります。');
         const button=node('button','secondary preview-access-grant');button.type='button';button.dataset.host=key;
         button.append(icon('eye'),node('span',null,t('この配信元の画像を表示')));
         button.setAttribute('aria-describedby',scope.id);info.append(source,scope,message);element.append(info,button);list.append(element);
@@ -290,7 +290,7 @@ export class Gallery {
       if(details){
         details.id=`preview-details-${++this.previewSequence}`;details.replaceChildren();
         if(host)details.append(node('p','preview-source',host.isEmbedded?host.label:t('配信元: {host}',{host:host.label})));
-        if(host&&!host.isEmbedded)details.append(node('p','preview-scope',t('この配信元の全パス・全ポートが対象です。サイトのログイン状態を使って画像を取得します。この作業ページでは、同じ配信元のプレビューも表示します。')));
+        if(host&&!host.isEmbedded)details.append(node('p','preview-scope',t('この配信元の全パス・全ポートが対象です。別サイトの画像のプレビューにはログイン状態を使いません。保存では使うことがあります。この作業ページでは、同じ配信元のプレビューも表示します。')));
       }
       this.showPreviewConsent(binding,!host);
       button.onclick=event=>{

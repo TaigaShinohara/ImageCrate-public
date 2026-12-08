@@ -438,3 +438,14 @@ test('production cache/display budgets include old document instances while inje
   assert.equal(Object.values(await coordinator.snapshot()).reduce((sum,entry)=>sum+(entry.fetches||0),0),4,'unknown injected owner shapes retain exact-owner budgeting');
   await injectedA.release();await injectedB.release();assert.deepEqual(await coordinator.snapshot(),{});
 });
+
+test('previews send cookies only for URLs the owner allows',async()=>{
+  for(const [allowed,expected] of [[false,'omit'],[true,'include']]){
+    let seen;
+    const controller=createPreviewController({permissions:{contains:async()=>true},sendCredentials:()=>allowed,
+      coordinator:{reserve:async()=>({release:async()=>{}}),releaseOwner:async()=>{}},
+      readerImpl:async(url,options)=>{seen=options.credentials;throw new Error('stop here');}});
+    await assert.rejects(controller.load('https://images.test/a.png'),/stop here/);
+    assert.equal(seen,expected);
+  }
+});
