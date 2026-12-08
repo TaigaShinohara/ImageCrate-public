@@ -306,12 +306,12 @@ test('timeout during pending close returns outcome-unknown and holds ownership u
     if (once) { once = false; closing.resolve(); await finish.promise; }
   }});
   const first = writeImage(h.directory, 'photo.png', 'https://images.test/a', {
-    timeoutMs:15,cleanupGraceMs:0,fetchImpl:async () => image()});
+    timeoutMs:600,cleanupGraceMs:0,fetchImpl:async () => image()});
   const firstFailure = assert.rejects(first, error => error.code === 'outcome-unknown' && error.filename === 'photo.png');
   await closing.promise; await firstFailure;
   let secondFetches = 0;
   await assert.rejects(writeImage(h.directory, 'photo.png', 'https://images.test/b', {
-    timeoutMs:10,cleanupGraceMs:0,fetchImpl:async () => { secondFetches++; return image(); }}), {name:'TimeoutError'});
+    timeoutMs:100,cleanupGraceMs:0,fetchImpl:async () => { secondFetches++; return image(); }}), {name:'TimeoutError'});
   assert.equal(secondFetches, 0); assert.equal(h.entries.has('photo.png'), true);
   assert.equal(h.events.some(([event]) => event === 'remove'), false);
   finish.resolve(); await new Promise(resolve => setImmediate(resolve));

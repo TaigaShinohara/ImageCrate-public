@@ -162,7 +162,8 @@ function persistUI(patch) {
   });
   uiWrites=task;return task;
 }
-const previews=createPreviewController({ownerId:previewOwner,sourceAccess:url=>send('preview-access',{url}),onInvalidate:()=>gallery.refreshPreviews()});
+const previews=createPreviewController({ownerId:previewOwner,sourceAccess:url=>send('preview-access',{url}),
+  sendCredentials:url=>{try{return new URL(url).origin===new URL(state.url).origin;}catch{return false;}},onInvalidate:()=>gallery.refreshPreviews()});
 const gallery=new Gallery({getState:()=>state,getSelected:()=>selected,previews,
   onSelect:urls=>persistUI({selectedURLs:urls}),onView:patch=>persistUI(patch).catch(error),onError:error,
   onRender:items=>{visible=items;updateSummary();},

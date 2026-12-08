@@ -25,7 +25,7 @@ ImageCrateは、利用者が今開いているページにある画像を一覧�
 
 画像を表示するとき、フォルダやZIPへ保存するとき、またはJPEG・PNG・WebPへ変換するときは、その画像が置かれているサーバーへ、その画像を取りにいきます。取りにいく先は画像の配信元であり、開発者ではありません。
 
-その通信では、ブラウザがすでに持っているその配信元向けのCookieが付くことがあります。拡張機能はCookieの中身を読まず、保存せず、開発者へ転送しません。参照元（Referer）は付けません。別のアドレスへの自動的な転送（リダイレクト）には従いません。
+その通信では、ブラウザがすでに持っているその配信元向けのCookieが付くことがあります。拡張機能はCookieの中身を読まず、保存せず、開発者へ転送しません。自動で表示するプレビューでは、開いたページと別のサイトの画像にCookieを付けません。参照元（Referer）は付けません。別のアドレスへの自動的な転送（リダイレクト）には従いません。
 
 「元の形式」のままChromeのダウンロード先へ保存するときは、元のアドレスをChromeのダウンロード機能へ渡します。Cookieや履歴の扱いはChrome側の動作です。
 
@@ -65,7 +65,7 @@ The page address, the images on that page, your selection, and save progress sta
 
 Showing an image, saving it into a folder or a ZIP, or converting it to JPEG, PNG, or WebP fetches that image from the server that hosts it. That server is the image host, not the developer.
 
-The browser may include cookies it already has for that host. The extension does not read cookie values, does not store them, and does not forward them to the developer. The request does not include a Referer, and it does not follow redirects.
+The browser may include cookies it already has for that host. The extension does not read cookie values, does not store them, and does not forward them to the developer. Automatic previews send no cookies for images from a different site than the page you opened. The request does not include a Referer, and it does not follow redirects.
 
 Saving the original file into Chrome's download folder hands the original address to Chrome's own download feature. Chrome then applies its own cookie and history behavior.
 

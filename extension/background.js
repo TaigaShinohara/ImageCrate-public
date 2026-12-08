@@ -20,6 +20,8 @@ const workerInstance = crypto.randomUUID();
 // download() calls this worker is still waiting on, and those the user gave up.
 const awaitingAcceptance = new Set();
 const abandonedSubmissions = new Set();
+// Lets Stop end a wait for Chrome's acceptance that holds the mutation queue.
+const acceptanceStops = new Map();
 const ABANDONED_ERROR = '保存結果を確認できないため打ち切りました。ダウンロードフォルダを確認してから再試行してください。';
 const scanFlights = new Map();
 const SOURCE_FLIGHTS_KEY = 'imagecrate.sourceFlights.v1';
@@ -521,7 +523,7 @@ async function submitDownload(state,job,url) {
       bind(owned,accepted,id!==undefined||owned.downloadBinding?.apiAccepted===true);
       if(!owned.chromeOutcomeKnown)owned.status='in_progress';
       if(entry.timedOut) {
-        owned.cancelRequested=true;owned.cancelReason='保存受付の応答を確認できなかったため停止します。';
+        owned.cancelRequested=true;owned.cancelReason||='保存受付の応答を確認できなかったため停止します。';
       }
       await save(current);await pump(current);
     } else {
@@ -541,6 +543,7 @@ async function submitDownload(state,job,url) {
   try {
     const result=await Promise.race([accepting.then(id=>({id})),new Promise(resolve=>{
       timer=setTimeout(()=>resolve({unknown:true}),ACCEPTANCE_TIMEOUT);timer.unref?.();
+      acceptanceStops.set(state.id,{tabId:state.workspaceTabId,stop:()=>resolve({unknown:true,stopped:true})});
     })]);
     if(result.unknown||!Number.isSafeInteger(result.id)||result.id<0) {
       entry.timedOut=true;
@@ -550,8 +553,10 @@ async function submitDownload(state,job,url) {
       if(validDownloadId(entry.downloadId))bind(job,entry.downloadId,entry.apiAcceptedId===entry.downloadId);
       else if(entry.acceptedEventId!==null)bind(job,entry.acceptedEventId,false);
       else job.submission={...submission,apiPending:true};
-      job.cancelRequested=true;job.cancelReason='保存受付の応答を確認できなかったため、確認でき次第停止します。';
-      markUnknown(job,`${job.cancelReason}「停止」を押すと打ち切れます。`);await save(state);return job.downloadId;
+      job.cancelRequested=true;job.cancelReason=result.stopped?'停止しました。':'保存受付の応答を確認できなかったため、確認でき次第停止します。';
+      // A user's Stop is not yet an unconfirmed result: the queued Stop follows it.
+      if(!result.stopped)markUnknown(job,`${job.cancelReason}「停止」を押すと打ち切れます。`);
+      await save(state);return job.downloadId;
     }
     // Chrome may resolve this API before dispatching its filename event. Keep
     // the accepted ID even while the surrounding save() still has an old clone.
@@ -565,7 +570,7 @@ async function submitDownload(state,job,url) {
   } catch (error) {
     if(entry.acceptedEventId!==null) {bind(job,entry.acceptedEventId,false);return entry.acceptedEventId;}
     forgetSubmission(job.id);delete job.submission;throw error;
-  } finally {clearTimeout(timer);}
+  } finally {clearTimeout(timer);acceptanceStops.delete(state.id);}
 }
 function safeDownloadPath(filename) {
   return typeof filename === 'string' && filename.length <= 2048 && !/[\\\x00-\x1f<>:"|?*]/.test(filename)
@@ -646,14 +651,20 @@ chrome.downloads?.onDeterminingFilename?.addListener((item,suggestCallback)=>{
   }).catch(()=>suggest());
   return true;
 });
-async function pump(state) {
+async function pump(state,{onlyChanges=false}={}) {
+  // A status poll that observed nothing new must not rewrite the whole session.
+  const before=onlyChanges ? JSON.stringify(state) : null;
+  const commit=async()=>{
+    if (before !== null && JSON.stringify(state) === before) scheduleImageCleanup(state);
+    else await save(state);
+  };
   for (const job of state.jobs) {
     if (job.cancelRequested && !hasDownloadId(job) && !job.submission && ['queued','in_progress'].includes(job.status)) { job.status='interrupted'; job.error=job.cancelReason || '停止しました。'; }
     else await refreshJob(job,state);
   }
   // A workspace prepares converted images and owns custom-folder writes. The
   // worker only follows their accepted download IDs; it must not fetch originals.
-  if (managed(state)) { await save(state); return state; }
+  if (managed(state)) { await commit(); return state; }
   if (!state.jobs.some(j=>j.status === 'in_progress')) {
     for (const job of state.jobs.filter(j=>j.status === 'queued')) {
       try {
@@ -668,7 +679,7 @@ async function pump(state) {
       }
     }
   }
-  await save(state); return state;
+  await commit(); return state;
 }
 async function stopJobs(state, reason) {
   const unfinished=state.jobs.filter(job=>['queued','in_progress'].includes(job.status));
@@ -845,11 +856,15 @@ chrome.runtime.onMessage.addListener((message,sender,respond) => {
     scanWorkspace(message,sender).then(data=>respond({ok:true,data}),error=>respond({ok:false,error:publicError(error)}));
     return true;
   }
+  if (message.type==='cancel') {
+    const waiting=acceptanceStops.get(message.sessionId);
+    if (waiting && waiting.tabId===sender.tab?.id) waiting.stop();
+  }
   serial(async () => {
     const state = await load(message.sessionId);
     if (!state || state.closed || sender.tab?.id !== state.workspaceTabId) throw new Error('作業情報が見つかりません。元ページから拡張を押し直してください。');
     switch(message.type) {
-      case 'get': return pump(state);
+      case 'get': return pump(state,{onlyChanges:true});
       case 'preview-access': return sourcePreviewAccess(state,message);
       case 'prune-directories': {
         // Keep the live batch/session set under the same mutation queue as save.

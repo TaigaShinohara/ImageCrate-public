@@ -212,8 +212,9 @@ try{
   assert.equal(await source.evaluate(()=>document.cookie.includes('imagecrate_qa_scope_a')),false,'the synthetic authentication cookie is HttpOnly');
   const aRequest=requestObservations.find(record=>record.host==='127.0.0.1'&&record.path==='/assets/a.svg'),bRequest=requestObservations.find(record=>record.host==='localhost'&&record.path==='/assets/b.svg');
   assert.ok(aRequest&&bRequest);assert.equal(aRequest.refererPresent,false);assert.equal(bRequest.refererPresent,false);
+  assert.equal(bRequest.syntheticCookieReceived,false,'a preview from another site carries no cookie');
   report.cookieObservation={httpOnly:true,sameSite:'Lax',hostAReceived:aRequest.syntheticCookieReceived,hostBReceived:bRequest.syntheticCookieReceived,hostAReferer:aRequest.refererPresent,hostBReferer:bRequest.refererPresent,crossHostResponseCORSPermission:false};
-  if(!aRequest.syntheticCookieReceived||!bRequest.syntheticCookieReceived)report.limits.push('At least one synthetic SameSite=Lax cookie was not sent by this browser configuration; authenticated preview availability is not established for that host.');
+  if(!aRequest.syntheticCookieReceived)report.limits.push('At least one synthetic SameSite=Lax cookie was not sent by this browser configuration; authenticated preview availability is not established for that host.');
   checked(`cross-host extension fetch succeeds without ACAO; synthetic HttpOnly Lax cookies observed A=${aRequest.syntheticCookieReceived}, B=${bRequest.syntheticCookieReceived}; Referer absent`);
   assert.deepEqual((await qa(scoped)).requests,[['http://127.0.0.1/*'],['http://localhost/*']]);
   assert.equal(await scoped.locator('.thumb img').evaluateAll(images=>images.every(image=>image.src.startsWith('blob:')&&image.naturalWidth<=384)),true);

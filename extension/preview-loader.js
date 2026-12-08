@@ -57,6 +57,9 @@ export async function acquireMediaFetchLease(operation,ownerId,{coordinator=imag
 }
 export function createPreviewController({ownerId=`preview-${unique()}`,permissions=globalThis.chrome?.permissions,
   sourceAccess=async()=>false,
+  // Previews start without a click, so page-chosen URLs on other sites must not
+  // carry the user's cookies. The owner names the URLs that may.
+  sendCredentials=()=>false,
   fetchImpl=globalThis.fetch,decodeImpl=decodeStaticImage,inspectImpl=inspectImage,readerImpl=readMediaBlob,
   coordinator=imageResourceCoordinator(),onInvalidate=()=>{},createObjectURL=blob=>URL.createObjectURL(blob),revokeObjectURL=url=>URL.revokeObjectURL(url)
 }={}){
@@ -137,7 +140,7 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
       const budget=PREVIEW_LIMITS.totalBytes-totalBytes;if(budget<=0)throw new Error('この作業ページのプレビュー取得量が上限に達しました。');
       // Reserve worst-case source bytes before the network can retain chunks.
       const receiveLease=await acquire({encodedBytes:Math.min(PREVIEW_LIMITS.maxBytes,budget)*2});sourceLease=receiveLease;
-      const sourceResult=await readerImpl(job.url,{fetchImpl,operation,maxBytes:Math.min(PREVIEW_LIMITS.maxBytes,budget),onBytes:({chunkBytes:bytes})=>{
+      const sourceResult=await readerImpl(job.url,{fetchImpl,operation,credentials:sendCredentials(job.url)?'include':'omit',maxBytes:Math.min(PREVIEW_LIMITS.maxBytes,budget),onBytes:({chunkBytes:bytes})=>{
         // Called by the reader only for bytes it is about to accept. Cumulative
         // accounting is never reset on a view change or a refused retry.
         if(!Number.isSafeInteger(bytes)||bytes<0||totalBytes+bytes>PREVIEW_LIMITS.totalBytes)throw new Error('この作業ページのプレビュー取得量が上限に達しました。');totalBytes+=bytes;chargedBytes+=bytes;

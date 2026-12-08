@@ -24,7 +24,7 @@ activeTab由来の一時アクセスは`permissions.contains()`と別に確認�
 
 | 項目 | 動作 |
 | --- | --- |
-| ブラウザのログイン状態 | `credentials:include`。対象サイトの既存セッションが使われる場合がある |
+| ブラウザのログイン状態 | 変換と選択フォルダ・ZIPへの取得は`credentials:include`で、対象サイトの既存セッションが使われる場合がある。自動で始まるプレビューは、元ページと同じoriginだけ`include`、ほかは`omit` |
 | Referer | `referrerPolicy:no-referrer`。送信しない |
 | HTTPリダイレクト | `redirect:error`。同じホストへの転送も含め、追跡せず中断する |
 | 配信元の変更 | 他のホストへ許可を自動拡大しない |
