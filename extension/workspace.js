@@ -8,6 +8,8 @@ import { acquireMediaFetchLease, createPreviewController } from './preview-loade
 import { ZipArchive } from './zip-writer.js';
 import { createZipDelivery, fitsZip, readOriginalBlob, zipByteLimit } from './zip-save.js';
 import { canShareFiles } from './web-share.js';
+import { MEDIA_LIMITS } from './media-limits.js';
+import { transferBudgetRemaining, transferOutputBudgetRemaining } from './transfer-budget.js';
 import { createOnboardingController, getPainOption, shouldAutoShowOnboarding } from './onboarding.js';
 import { t, tr, locale, localizeDocument, lacksDownloads } from './i18n.js';
 
@@ -503,14 +505,23 @@ async function runManagedBatch(handle) {
       zipBytes+=data.size;zipStaged.set(job.id,{id:job.id,status:'complete',...details,filename,actualFilename:filename});
       await report({id:job.id,status:'in_progress',bytesReceived:details.bytesReceived});
     };
+    const countRest=()=>state.jobs.filter(other=>['queued','in_progress'].includes(other.status)&&!zipStaged.has(other.id)).length;
+    // Close this ZIP while the save budget can still hold any next image.
+    // Otherwise the rest would fail on a shrunken limit instead of moving on.
+    const [needInput,needOutput]=batch.format && batch.format !== 'original'
+      ? [MEDIA_LIMITS.converter.maxInputBytes,MEDIA_LIMITS.converter.maxOutputBytes]
+      : [MEDIA_LIMITS.original.maxBytes,MEDIA_LIMITS.original.maxBytes];
+    const budgetFull=()=>zipStaged.size>0&&(transferBudgetRemaining(state.batch.transferBudget)<needInput
+      ||transferOutputBudgetRemaining(state.batch.transferBudget)<needOutput);
     const overflow=async(job,size,settle)=>{
       if(fitsZip(zipBytes,size,zipLimit))return false;
-      zipFull=state.jobs.filter(other=>['queued','in_progress'].includes(other.status)&&!zipStaged.has(other.id)).length;
+      zipFull=countRest();
       await settle('interrupted');
       return true;
     };
     for(const job of [...state.jobs].filter(j=>j.status === 'queued')) {
       if(controller.signal.aborted) break;
+      if(zipArchive&&budgetFull()){zipFull=countRest();break;}
       let lastProgress=0,sourceBytes=0,operation,blob,reserved=false,reservationKnown=false,fileCommitted=false,resourcesSettled,fetchLease;
       try {
         // The worker persists a conservative reservation before any fetch.
@@ -629,6 +640,7 @@ async function runManagedBatch(handle) {
       if(delivered) {
         const saved=[...zipStaged.values()];zipStaged.clear();
         await managedState('managed-update',{batchId,updates:saved});
+        if(zipFull)await managedState('zip-continue',{batchId});
         saveStatus(`${t('ZIPファイル（{count}件）を保存しました。',{count:saved.length})}${zipFull?t('容量の上限を超える{count}件は「中断分を再試行」で次のZIPに保存できます。',{count:zipFull}):''}`);
       }
       if(!delivered) await interruptManagedJobs(controller.signal.aborted?'停止しました。中断分を再試行できます。':'ZIPに保存できませんでした。中断分を再試行できます。');

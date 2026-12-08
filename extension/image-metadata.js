@@ -133,7 +133,9 @@ function jpeg(p) {
 function gif(p) {
   const {bytes,need,u16,step,frame,dims,done}=p;need(0,13);const width=u16(6,true),height=u16(8,true);dims(width,height);
   let pos=13+((bytes[10]&128)?3*(1<<((bytes[10]&7)+1)):0),frames=0,ended=false;need(0,pos);
-  const blocks=()=>{while(true){step();need(pos,1);const size=bytes[pos++];if(!size)return;need(pos,size);pos+=size;}};
+  // Sub-blocks hold at most 255 bytes of data, so they are not counted as parts:
+  // each one advances through the size-bounded file.
+  const blocks=()=>{while(true){need(pos,1);const size=bytes[pos++];if(!size)return;need(pos,size);pos+=size;}};
   while(pos<bytes.length){
     step();const type=bytes[pos++];if(type===0x3b){ended=true;break;}
     if(type===0x21){need(pos,1);const label=bytes[pos++];if(![0xf9,0xfe,0xff].includes(label))throw failure('未対応のGIF拡張');blocks();continue;}

@@ -2276,3 +2276,23 @@ test('a browser without the downloads API reports an interrupted job instead of 
   assert.equal(saved.ok,true,saved.error);
   assert.equal(saved.data.jobs[0].status,'interrupted');assert.match(saved.data.jobs[0].error,/ZIP/);
 });
+
+test('a delivered ZIP segment gives the remaining images a fresh budget and keeps attempt counts',async t=>{
+  const h=await browser(t);
+  const state=await convertedBatch(h,'original','zip');
+  const [first,second]=state.jobs,batchId=state.batch.id;
+  assert.equal((await h.send({type:'zip-continue',batchId})).ok,false,'nothing has been handed over yet');
+  const run=async(job,outcome)=>{
+    assert.equal((await h.send({type:'managed-reserve',batchId,jobId:job.id})).ok,true);
+    assert.equal((await h.send({type:'managed-settle',batchId,jobId:job.id,outcome,bytesReceived:100,outputBytes:outcome==='complete'?100:0})).ok,true);
+    assert.equal((await h.send({type:'managed-update',batchId,updates:[{id:job.id,status:outcome}]})).ok,true);
+  };
+  await run(first,'complete');await run(second,'interrupted');
+  assert.equal((await h.send({type:'zip-continue',batchId})).ok,true);
+  const retried=await h.send({type:'retry'});
+  assert.equal(retried.ok,true,retried.error);
+  const budget=retried.data.batch.transferBudget;
+  assert.equal(budget.consumedBytes,0);assert.equal(budget.outputBytes,0);
+  assert.equal(budget.logicalAttempts[second.logicalJobId],1);
+  assert.equal(retried.data.batch.zipNext,undefined);
+});
