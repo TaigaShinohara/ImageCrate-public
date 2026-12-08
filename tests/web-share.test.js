@@ -79,7 +79,6 @@ test('shareOrDownloadZip uses navigator.share when available and handles user ca
     const successResult = await shareOrDownloadZip(blob, 'success.zip');
     assert.equal(successResult.ok, true);
     assert.equal(successResult.method, 'share');
-    assert.equal(shareCalledWith.title, 'success.zip');
     assert.equal(shareCalledWith.files.length, 1);
     assert.equal(shareCalledWith.files[0].name, 'success.zip');
 
@@ -121,4 +120,17 @@ test('an expired user activation asks for another click instead of claiming a do
     assert.equal(result.ok, false);
     assert.equal(result.needsGesture, true);
   });
+});
+
+test('the share sheet receives only the ZIP, so iOS does not save a second text item', async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  let shared;
+  Object.defineProperty(globalThis, 'navigator', {configurable: true, value: {canShare: () => true, share: async data => { shared = data; }}});
+  try {
+    await shareOrDownloadZip(new Blob(['zip'], {type: 'application/zip'}), 'pictures.zip');
+    assert.deepEqual(Object.keys(shared), ['files']);
+    assert.equal(shared.files[0].name, 'pictures.zip');
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'navigator', previous); else delete globalThis.navigator;
+  }
 });

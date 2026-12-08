@@ -2,7 +2,7 @@
 
 ## App Review Information のメモ
 
-ImageCrate is a Safari web extension. To test: install the app, enable ImageCrate in Safari's extension settings, open any page with images, then open ImageCrate from the extension menu. Select images, keep the destination "Pack into a ZIP file", press Save, then "Save / share ZIP". No account or sign-in is required. The extension lists only images already present on the page the user opened; it does not crawl sites or extract video or audio. There is no developer server, analytics, advertising or in-app purchase.
+ImageCrate is a Safari web extension. To test: install the app, enable ImageCrate in Safari's extension settings, open any page with images, then open ImageCrate from the extension menu. Select images, keep the destination "Pack into a ZIP file", press Save, and choose a location in the share sheet (if the sheet does not open by itself, press "Save / share ZIP"). If thumbnails are not shown yet, use the button above the list and allow access to the image host in Safari's prompt. No account or sign-in is required. The extension lists only images already present on the page the user opened; it does not crawl sites or extract video or audio. There is no developer server, analytics, advertising or in-app purchase.
 
 ボタンの英語表記は、提出前に実機の画面と一致させる。
 

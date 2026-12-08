@@ -15,7 +15,7 @@ import { t, tr, locale, localizeDocument, lacksDownloads } from './i18n.js';
 
 localizeDocument();
 if (lacksDownloads()) {
-  document.getElementById('help-preview').textContent=t('プレビューは、すでに許可した配信元と、開いたページと同じ配信元の画像を自動で表示します。別の配信元は、一覧上部のボタンを押したときだけアクセス許可を求めます。保存するには配信元の許可が必要です。');
+  document.getElementById('help-preview').textContent=t('プレビューは、アクセスを許可した配信元の画像を表示します。許可が必要なときは、一覧上部のボタンを押してください。保存するには配信元の許可が必要です。');
   document.getElementById('help-save').textContent=t('保存先・フォルダ名・保存形式は画面下の「変更」から指定できます。最初は元の形式のまま、ページ名のZIPファイルにまとめます。');
 }
 
@@ -206,7 +206,7 @@ function updateSummary() {
     const hidden=[...selected].filter(url=>!visibleURLs.has(url)).length;
     $('selection').textContent=`${t('選択{n}件',{n:selected.size})}${hidden ? t(' · 非表示{n}件を含む',{n:hidden}) : ''}`;
     $('footer').dataset.selected=String(selected.size > 0);
-    $('selection-hint').textContent=hidden ? t('非表示の画像も保存します') : selected.size ? t('選んだ画像をまとめて保存') : t(onboardingHint || '画像をクリックして選択');
+    $('selection-hint').textContent=hidden ? t('非表示の画像も保存します') : selected.size ? t('選んだ画像をまとめて保存') : t(onboardingHint || '画像を選んでください');
     const failedScope=state.ui?.saveScope==='failed' && state.ui.failedBatchId===state.batch?.id;
     $('recovery-summary').hidden=!failedScope;$('recovery-cancel').hidden=!failedScope;
     $('recovery-summary').textContent=t('中断した{n}件を新しい保存先・形式で保存します。通常の選択{selected}件は保持します。',{n:batch.interrupted,selected:selected.size});

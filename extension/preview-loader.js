@@ -173,6 +173,12 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
       reservations.pop();return entry;
     } catch(error) {
       if(Number.isSafeInteger(error?.bytesReceived)&&error.bytesReceived>chargedBytes)totalBytes=Math.min(Number.MAX_SAFE_INTEGER,totalBytes+error.bytesReceived-chargedBytes);
+      // Safari does not extend activeTab to fetches from this page, so a
+      // source-page image fails until its host is granted. Offer that grant.
+      if(error instanceof TypeError&&error.message==='Load failed'&&!job.host.isEmbedded&&current(job)
+        &&!await operation.wait(Promise.resolve(permissions?.contains?.({origins:[job.host.pattern]})))){
+        sourceBlocked.add(job.host.key);unavailable.set(job.url,job.host.key);throw permissionError();
+      }
       throw error;
     } finally {
       finished=true;operation.dispose();if(result?.release)void cleanup(result.release());source=null;result=null;

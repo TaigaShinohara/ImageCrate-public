@@ -35,7 +35,7 @@
 
 ## Safari (iOS / macOS) で動かす
 
-対応は iOS 17.0以降 / macOS 13.3以降です。Safari版は実機で有効化したあとの動作を確認していません。
+対応は iOS 17.0以降 / macOS 13.3以降です。Safari版はiOSシミュレーターでZIP保存まで確認しています。実機とmacOSでは確認していません。Safariでは、プレビューの表示に配信元ごとの許可が必要です。
 
 1. Xcodeで、コミット済みの `safari/ImageCrate/ImageCrate.xcodeproj` を開きます（`npm run safari:convert` はプロジェクトがない場合の生成用で、既存があれば何も変更しません）。
 2. 署名のTeamを自分のものに設定し、iPhone / iPad / Mac かシミュレータを選んでRunします。

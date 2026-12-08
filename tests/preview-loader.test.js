@@ -449,3 +449,19 @@ test('previews send cookies only for URLs the owner allows',async()=>{
     assert.equal(seen,expected);
   }
 });
+
+test('a Safari source-page fetch that activeTab does not cover offers the host grant, then loads',async()=>{
+  let refuse=true;
+  const h=harness({sourceAccess:async()=>true,fetch:()=>{if(refuse)throw new TypeError('Load failed');return response();}});
+  for(let i=0;i<3;i++)await assert.rejects(h.controller.load('https://images.test/a'),{code:'PREVIEW_PERMISSION_REQUIRED'});
+  assert.equal(h.fetches,1,'a refused host is not fetched again before the grant');
+  refuse=false;assert.equal(await h.controller.grantHost('https://images.test/a'),true);
+  (await h.controller.load('https://images.test/a')).release();assert.equal(h.fetches,2);await h.controller.dispose();
+});
+
+test('a granted host or another engine keeps its fetch error instead of asking again',async()=>{
+  const granted=harness({fetch:()=>{throw new TypeError('Load failed');}});granted.allowed.add('https://images.test/*');
+  await assert.rejects(granted.controller.load('https://images.test/a'),{name:'TypeError'});await granted.controller.dispose();
+  const other=harness({sourceAccess:async()=>true,fetch:()=>{throw new TypeError('Failed to fetch');}});
+  await assert.rejects(other.controller.load('https://images.test/a'),{name:'TypeError'});await other.controller.dispose();
+});
