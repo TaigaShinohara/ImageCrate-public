@@ -235,7 +235,7 @@ button.preview-access-grant:disabled, button.secondary.preview-access-grant:disa
 .empty p { max-width: 46ch; color: var(--muted); font-size: 13px; }
 .notice, .error { margin: 14px 0; padding: 12px 16px; border: 1px solid #e7d8ae; border-radius: 10px; color: #735917; background: #fff8e7; font-size: 13px; overflow-wrap: anywhere; }
 .error { border-color: #ebc6cb; color: #a02f3c; background: #fff0f2; }
-.footer { position: sticky; z-index: 5; bottom: 0; border-top: 1px solid var(--line); background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.04); }
+.footer { position: sticky; z-index: 5; bottom: 0; border-top: 1px solid var(--line); background: #fff; box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.04); }
 .footer-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; max-width: 1320px; margin: auto; padding: 12px 32px max(12px, env(safe-area-inset-bottom)); }
 .destination-row { display: flex; flex-wrap: wrap; align-items: center; flex-basis: 100%; gap: 6px; min-width: 0; }
 .destination-pill { display: inline-flex; align-items: center; gap: 6px 10px; max-width: 100%; min-width: 0; padding: 0 0 0 12px; border-radius: 14px; background: #f0f2f7; border: 1px solid var(--line); font-size: 12px; flex-wrap: nowrap; }
