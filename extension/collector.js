@@ -5,6 +5,8 @@ export function collect(options = {}) {
   const LIMIT = 500, NODE_LIMIT = 12000, TTL = 5 * 60 * 1000;
   const SEEN_LIMIT = 4096, SEEN_BYTES = 2 * 1024 * 1024, DATA_LIMIT = 524288;
   const registry = globalThis[KEY] ||= { controller: null, replay: null, groups: new WeakMap(), nextGroup: 0 };
+  // A <form> control named "getAttribute" shadows the method on that element.
+  const attr = (el, name) => (globalThis.Element?.prototype.getAttribute || el.getAttribute).call(el, name);
   const empty = (scanId = null, extra = {}) => ({ items: [], notices: [], cursor: null, retryCursor: null, hasMore: false, scanId, ...extra });
   const token = () => globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
   // These are cooperative application work limits. DOM/style/URL native calls
@@ -253,8 +255,8 @@ export function collect(options = {}) {
     return { source, attribute, groupId: source === 'background' ? `${groupFor(el)}-background`
         : groupFor(source === 'link' ? el.querySelector('picture') || el.querySelector('img') : picture || el), descriptor,
       descriptorType: descriptor ? descriptor.slice(-1) : '', descriptorValue: descriptor ? Number.parseFloat(descriptor) : 0,
-      media: source === 'background' ? '' : (el.getAttribute('media') || '').slice(0, 256),
-      type: source === 'background' ? '' : (el.getAttribute('type') || '').slice(0, 80),
+      media: source === 'background' ? '' : (attr(el, 'media') || '').slice(0, 256),
+      type: source === 'background' ? '' : (attr(el, 'type') || '').slice(0, 80),
       alt: source === 'background' ? '' : (image?.alt || '').slice(0, 160), isCurrent: source === 'background' ? false : isCurrent,
       width: source === 'background' ? 0 : width, height: source === 'background' ? 0 : height,
       dimensionSource: source !== 'background' && width && height ? 'source' : 'unknown' };
@@ -267,7 +269,7 @@ export function collect(options = {}) {
   const placeholder = (el, raw) => typeof raw === 'string'
     && (raw.startsWith('data:') ? raw.length <= 2048
       : /(?:^|\/)(?:blank|placeholder|spacer|loading|lazy|transparent|pixel|1x1)(?:[-_.][\w.-]{0,32})?\.(?:gif|png|svg|jpe?g|webp)(?:\?|$)/i.test(raw.slice(0, 2048)))
-    && [...LAZY, ...LAZY_SETS].some(name => { const value = el.getAttribute(name); return value && value !== raw; });
+    && [...LAZY, ...LAZY_SETS].some(name => { const value = attr(el, name); return value && value !== raw; });
   const prepareRaw = (active, raw, source, attribute, descriptor = '', counted = false) => {
     if (typeof raw !== 'string' || !raw) return true;
     if (!counted && !charge('attempts')) return false;
@@ -322,7 +324,7 @@ export function collect(options = {}) {
           : tag === 'IMAGE' ? ['href', 'xlink:href'] : tag === 'A' ? ['href'] : [];
         if (active.index < attributes.length) {
           const attribute = attributes[active.index];
-          let value = active.el.getAttribute(attribute);
+          let value = attr(active.el, attribute);
           if (tag === 'IMG' && attribute === 'src' && placeholder(active.el, value)) value = null;
           // A link is a candidate only as the full-size target of its thumbnail.
           if (tag === 'A' && !(value && value.length <= limits.urlChars && IMAGE_PATH.test(value) && active.el.querySelector?.('img'))) value = null;
@@ -333,13 +335,13 @@ export function collect(options = {}) {
         const attributes = ['srcset', ...LAZY_SETS];
         if ((active.el.tagName === 'IMG' || active.el.tagName === 'SOURCE' && active.picture) && active.index < attributes.length) {
           const attribute = attributes[active.index];
-          if (!prepareParser(active, active.el.getAttribute(attribute), 'srcset', attribute)) return null;
+          if (!prepareParser(active, attr(active.el, attribute), 'srcset', attribute)) return null;
           active.index++;
         } else { active.stage = 'lazy-background'; active.index = 0; }
       } else if (active.stage === 'lazy-background') {
         if (active.index < BACKGROUNDS.length) {
           const attribute = BACKGROUNDS[active.index];
-          const value = active.el.getAttribute(attribute);
+          const value = attr(active.el, attribute);
           if (value && value.length <= limits.attributeChars && /url\(/i.test(value.slice(0, 256))) {
             if (!prepareParser(active, value, 'background', attribute)) return null;
           } else if (value && /^(?:https?:|data:image\/|\.{0,2}\/)|\.(?:jpe?g|png|gif|webp|avif|bmp|svg)(?:\?|$)/i.test(value.slice(0, limits.urlChars))) {

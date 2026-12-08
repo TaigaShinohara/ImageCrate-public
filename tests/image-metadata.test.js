@@ -40,6 +40,11 @@ test('all GIF and APNG frames are bounded, counted and require coherent terminat
   assert.throws(()=>inspectImageMetadata(png(4,3,chunk('acTL',concat(be32(1),be32(0))),chunk('fcTL',concat(be32(0),be32(8193),control.slice(8))))),/寸法/);
 });
 
+test('a GIF of several MiB is not refused for its number of data sub-blocks',()=>{
+  const blocks=new Uint8Array(12000*256).fill(1);for(let i=0;i<blocks.length;i+=256)blocks[i]=255;
+  assert.equal(inspectImageMetadata(concat(ascii('GIF89a'),[4,0,3,0,0,0,0],[0x2c,0,0,0,0,4,0,3,0,0,8],blocks,[0,0x3b])).format,'gif');
+});
+
 test('bounded structural work refuses thousands of inert PNG chunks',()=>{
   assert.throws(()=>inspectImageMetadata(png(1,1,...Array.from({length:8200},()=>chunk('tEXt',[])))),/ヘッダー数/);
 });

@@ -937,6 +937,13 @@ chrome.runtime.onMessage.addListener((message,sender,respond) => {
       case 'managed-settle': {
         managedSettlement(state,message);await save(state);return state;
       }
+      case 'zip-continue': {
+        // A handed-over ZIP closes one segment of the save. The images that did
+        // not fit get a fresh byte/time budget on the user's next retry.
+        requireOwner(state,message);
+        if (state.batch.destination !== 'zip' || !state.jobs.some(job=>job.status === 'complete' && transferAttempt(state,job)?.status === 'complete')) throw new Error('次のZIPを準備できません。');
+        state.batch.zipNext=true;await save(state);return state;
+      }
       case 'converted-download': {
         requireOwner(state,message);
         if (state.batch.destination !== 'downloads' || !['jpg','png','webp'].includes(state.batch.format)) throw new Error('この保存形式では変換後のダウンロードを開始できません。');
@@ -977,7 +984,11 @@ chrome.runtime.onMessage.addListener((message,sender,respond) => {
         if(active(state)) throw new Error('保存処理中です。');
         if(managed(state) && state.batch.owner !== message.instance) throw new Error('この保存処理は別の作業ページに引き継がれました。');
         if (managed(state)) {
-          const budget=requireTransferBudget(state);
+          let budget=requireTransferBudget(state);
+          if (state.batch.zipNext) {
+            budget=state.batch.transferBudget={...createTransferBudget(),logicalAttempts:{...budget.logicalAttempts}};
+            delete state.batch.zipNext;
+          }
           if (Date.now() >= budget.deadline) throw new Error('今回の保存の制限時間を超えました。新しい保存として準備してください。');
           if (!transferBudgetRemaining(budget)) throw new Error('今回の保存の容量予算を使い切りました。新しい保存として準備してください。');
           if (!transferOutputBudgetRemaining(budget)) throw new Error('今回の保存の出力容量予算を使い切りました。新しい保存として準備してください。');

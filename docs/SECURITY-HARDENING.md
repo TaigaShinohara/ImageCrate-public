@@ -16,9 +16,7 @@
 
 2026-11-02の本人指定で作業ページごとの再同意を廃止しました。Chromeに既存の配信元許可があれば、新しい作業ページでも自動取得します。埋め込みdata画像も自動で端末内処理します。追加許可が必要な場合は、取得先のscheme・hostname・portと範囲を表示してから実click内で要求します。Chromeのhost許可は、同じscheme・ホストの**全パス・ポート**に及びます。URLごと・ポートごとだけの許可ではありません。
 
-別originのCDNでカードの許可待ちが残る本人追試を受け、拡張アイコンの操作から初回の具体配信元をまとめて要求する。HTML imgのcurrentSrc/src/遅延属性を調べるstateless probeと、既存許可のgetAllをactionから直接callback形式で呼ぶ。source URLの完全一致、HTTP(S)、認証情報とwildcardなし、最大128具体originをworker側でも再検査し、元ページのexact originと既存許可を除く。Chrome116のgestureはnative callback内で使い、Promise/await継続から要求しない。通常の表示更新からの自動再要求や全サイト常時権限は追加しない。
-
-この軽量probeはcollectの永続flight・registry/cursorから独立し、最大12000要素・500 URL試行・131072文字・128 origin・25ms目標。同じtab1件・worker内4件、5秒経過後も未settle枠はcallback終端/元tab閉鎖まで保持する。navigation/close/timeout/既存permission dialog中の遅延結果から新しい許可要求を出さない。worker再起動をまたぐブラウザ内未着手probeの厳密数は保証しない。CSS/srcset/frame等から後で見つかる配信元は一覧上部のhost別操作から許可する。本収集・画像取得・codecの資源上限は不変。
+拡張アイコンから開く操作では、Chromeの追加アクセス許可を要求しません。許可が必要な配信元は、一覧上部のhost別操作か保存の操作から、利用者のclick内で要求します。
 
 activeTab由来の一時アクセスは`permissions.contains()`と別に確認します。Chrome116では[通常の許可照会](https://raw.githubusercontent.com/chromium/chromium/116.0.5845.96/chrome/browser/extensions/api/permissions/permissions_api.cc)と[tab固有の一時許可](https://raw.githubusercontent.com/chromium/chromium/116.0.5845.96/chrome/browser/extensions/active_tab_permission_granter.cc)が分かれています。workerは現在のworkspace instance、正確な収集済み候補、有効なscan、HTTP(S)・認証情報を含まないURL、元ページとの同一origin、生存する元ページのURL一致・非loadingを検証します。fetch/cache/生成後にも同じ利用可否を再確認し、実際の取得権限はChromeが適用します。元ページの移動・閉鎖で旧プレビューを失効させます。Chromeの配信元許可取消では即時に生成画像/cache/処理中jobを失効させ、取消対象の配信元を一時アクセスへ切り替えて再取得しません。再許可はblocked previewの自動復帰に使います。
 
@@ -129,13 +127,13 @@ encodedはファイル形式の画像データです。表示画像相当のbyte
 | SVG | 64KiB以下。ルートと最大128個の単色矩形（透明度可）だけを専用処理で描く。一般SVGのsanitizer・rendererではない |
 | AVIF・未知のcontainer | プレビューと変換は未対応。codecを呼ばない |
 
-frame / ICO entryは64件、内包する画素の合計は6400万画素、構造をたどるpartsは8192件までです。EXIFも参照数・項目数を制限し、循環参照を拒否します。SVGの外部画像・script・style・文字・filter・再帰的参照・一般のpath等は対応しません。対応するSVGでもnative SVG codecには渡しません。
+frame / ICO entryは64件、内包する画素の合計は6400万画素、構造をたどるpartsは8192件までです（GIFの255バイト以下のdata sub-blockは数えず、ファイル容量の上限で区切ります）。EXIFも参照数・項目数を制限し、循環参照を拒否します。SVGの外部画像・script・style・文字・filter・再帰的参照・一般のpath等は対応しません。対応するSVGでもnative SVG codecには渡しません。
 
 JPEG出力の透明部分は白で塗り、PNG・WebP出力は透明部分を保持します。WebPを書き出せないブラウザ（Safariはcanvasの要求に対しPNGを返す。[MDN](https://developer.mozilla.org/en-US/docs/Web/API/OffscreenCanvas/convertToBlob)）では、保存形式の選択肢にWebPを出しません。アニメーションを保持したい場合は元形式で保存してください。対応表は元形式保存のファイル検証保証ではありません。元形式保存は内容を変えず、画像として正常にdecodeできることを保証しません。
 
 ## 中断・結果不明と再開
 
-保存設定、対象、名前、保存先、形式は開始時に固定します。確定した中断分は同じ設定・同じ保存予算で再試行します。別の形式や保存先でやり直す場合は、利用者が「中断分を新しい保存として準備」を選びます。既存ファイルは上書きせず、別名で保存します。
+保存設定、対象、名前、保存先、形式は開始時に固定します。確定した中断分は同じ設定・同じ保存予算で再試行します。例外はZIPの分割です。上限で区切ったZIPを受け渡した後の再試行は、残りに新しい容量・時間の予算を使います（画像ごとの試行回数は引き継ぎます）。別の形式や保存先でやり直す場合は、利用者が「中断分を新しい保存として準備」を選びます。既存ファイルは上書きせず、別名で保存します。
 
 OSへのwrite・close・abortは、拡張の待ち時間を過ぎても後から終わる場合があります。UIを待たせ続けず「結果不明」として後続を止め、その間は書き込みlockと必要な画像予約を保持します。結果不明のファイルを自動削除したり、同じ画像を自動再試行したりしません。結果が確定していても、既存・置換済み・非空のファイルは後片付けで削除しません。
 

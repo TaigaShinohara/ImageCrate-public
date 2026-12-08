@@ -260,6 +260,7 @@ export const EN = Object.freeze({
   "選択できる画像は500件までです。選択を減らしてからもう一度操作してください。": "You can select up to 500 images. Select fewer and try again.",
   "選択した画像が見つかりません。最新の候補を確認してください。": "A selected image was not found. Check the latest list.",
   "保存予算を確認できません。新しい保存として準備してください。": "Cannot verify the save limits. Prepare a new save.",
+  "次のZIPを準備できません。": "Cannot prepare the next ZIP.",
   "保存予算が不正です。": "Invalid save limits.",
   "保存試行が不正です。": "Invalid save attempt.",
   "この保存試行は既に使用されています。": "This save attempt was already used.",
