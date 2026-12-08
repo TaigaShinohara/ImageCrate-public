@@ -9,6 +9,13 @@ export const MAX_PIXELS=MEDIA_LIMITS.converter.maxPixels;
 export const MAX_DIMENSION=MEDIA_LIMITS.converter.maxDimension;
 const MIME={jpg:'image/jpeg',png:'image/png',webp:'image/webp'};
 const forget=promise=>{try{Promise.resolve(promise).catch(()=>{});}catch{}};
+// Safari's canvas silently returns PNG for a WebP request, so ask the encoder.
+export async function canEncodeWebP(environment=globalThis){
+  try{
+    const canvas=new environment.OffscreenCanvas(1,1);canvas.getContext('2d');
+    return (await canvas.convertToBlob({type:'image/webp'})).type==='image/webp';
+  }catch{return false;}
+}
 function checkDimensions(width,height,required=false){
   if(width>MAX_DIMENSION||height>MAX_DIMENSION||width>0&&height>0&&width*height>MAX_PIXELS)throw new Error('変換できる画像は2400万画素以下、縦横それぞれ16384px以下です。元の形式で保存してください。');
   if(required&&(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<=0||height<=0))throw new Error('画像の寸法を読み取れませんでした。元の形式で保存してください。');

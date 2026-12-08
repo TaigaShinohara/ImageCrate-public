@@ -2,6 +2,7 @@
 // Testing 116 executable. Only a temp copy/profile and localhost fixture are used.
 // Uses --load-extension (available in 116), never CDP Extensions.loadUnpacked.
 import assert from 'node:assert/strict';
+import {forceUILanguage} from './helpers/japanese-ui.mjs';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -19,6 +20,7 @@ const output = process.env.QA_OUTPUT_DIR || scratch;
 const profile = join(scratch, 'profile');
 const downloads = join(scratch, 'downloads');
 await cp(join(repo, 'extension'), extension, { recursive: true });
+await forceUILanguage(extension);
 await mkdir(output, { recursive: true });
 await mkdir(downloads);
 await mkdir(join(profile, 'Default'), { recursive: true });
@@ -149,10 +151,10 @@ try {
   await many.waitForFunction(() => document.querySelector('#message').textContent.includes('前回'));
   assert.equal(await many.locator('.image-select:checked').count(), 1);
   await many.locator('#next-page').click();
-  state = await poll(many, state => state.items.length === 1 && !state.scan.hasMore, '501st candidate');
-  assert.ok(state.items[0].url.endsWith('?i=500'));
+  state = await poll(many, state => state.items.length === 501 && !state.scan.hasMore, '501st candidate');
+  assert.equal(state.items[0].url, kept, 'continuation appends to the earlier candidates');
+  assert.ok(state.items[500].url.endsWith('?i=500'));
   assert.deepEqual(state.selectedURLs, [kept]);
-  assert.equal(state.selectedItems[0].url, kept);
   await many.locator('#view-selected').click();
   assert.equal(await many.locator('.card').count(), 1);
   assert.equal(await many.locator('.image-select').getAttribute('data-url'), kept);
@@ -167,8 +169,9 @@ try {
     return { contexts, owner: own ? await chrome.tabs.get(own.tabId) : null };
   }, manager.url());
   await manager.locator('#filters > summary').click(); await manager.locator('#width').fill('1000');
+  // Filters apply after input settles.
+  await manager.locator('#dimension-note').waitFor();
   assert.equal(await manager.locator(`.card[data-url="${origin}/held.svg"]`).count(), 1);
-  assert.equal(await manager.locator('#dimension-note').isVisible(), true);
   // The width filter can remove already-decoded smaller images. Observe the
   // unknown image's real automatic request before releasing its held body.
   const heldDeadline=Date.now()+10000;

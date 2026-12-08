@@ -30,7 +30,7 @@ jobs:
         run: npm run check
 
   browser-test:
-    name: Browser Smoke & UX Tests
+    name: Browser Smoke, UX & Security Tests
     runs-on: ubuntu-latest
 
     steps:
@@ -54,3 +54,34 @@ jobs:
 
       - name: Run UX tests
         run: npm run test:ux
+
+      - name: Run security tests
+        run: npm run test:security
+
+  compat-test:
+    name: Minimum Chrome (116) Test
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install system libraries for Chromium
+        run: npx playwright install-deps chromium
+
+      - name: Download official Chrome for Testing 116
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/chrome116.zip" https://storage.googleapis.com/chrome-for-testing-public/116.0.5845.96/linux64/chrome-linux64.zip
+          unzip -q "$RUNNER_TEMP/chrome116.zip" -d "$RUNNER_TEMP/chrome116"
+
+      - name: Run compatibility test
+        run: CHROME_EXECUTABLE="$RUNNER_TEMP/chrome116/chrome-linux64/chrome" npm run test:compat

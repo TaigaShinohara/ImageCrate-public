@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {convertImage,MAX_SOURCE_BYTES,MAX_OUTPUT_BYTES} from '../extension/image-converter.js';
+import {convertImage,canEncodeWebP,MAX_SOURCE_BYTES,MAX_OUTPUT_BYTES} from '../extension/image-converter.js';
 import {createMediaOperation} from '../extension/media-reader.js';
 
 const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};
@@ -157,4 +157,11 @@ test('converted Blob carries an immutable output lease identity for Chrome owner
   const h=fixture({decodeImpl:async()=>({blob:new Blob(['out'],{type:'image/png'}),width:4,height:3,resourceLease:identity,release:async()=>releases++})});
   const blob=await convertImage('https://images.test/a','png',h.options);assert.equal(blob.resourceLease,identity);assert.equal(Object.getOwnPropertyDescriptor(blob,'resourceLease').writable,false);
   await blob.releaseResources();assert.equal(releases,1);
+});
+
+test('WebP encoding support follows the type the canvas actually returns',async()=>{
+  const environment=type=>({OffscreenCanvas:class{getContext(){return{};}async convertToBlob(){return new Blob(['x'],{type});}}});
+  assert.equal(await canEncodeWebP(environment('image/webp')),true);
+  assert.equal(await canEncodeWebP(environment('image/png')),false);
+  assert.equal(await canEncodeWebP({}),false);
 });

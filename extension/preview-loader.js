@@ -1,3 +1,4 @@
+import {t} from './i18n.js';
 import {allowedURL} from './utils.js';
 import {readMediaBlob,createMediaOperation} from './media-reader.js';
 import {inspectImage} from './image-metadata.js';
@@ -18,7 +19,7 @@ const matchesHost=(pattern,host)=>{
 };
 export function previewHost(value){
   if(typeof value!=='string'||value.length>131072)throw new Error('画像の取得先を確認できません。');
-  if(/^data:/i.test(value)){if(!allowedURL(value,'images'))throw new Error('この埋め込み画像のプレビューには対応していません。');return {key:'data:embedded',label:'ページに埋め込まれた画像',pattern:null,isEmbedded:true};}
+  if(/^data:/i.test(value)){if(!allowedURL(value,'images'))throw new Error('この埋め込み画像のプレビューには対応していません。');return {key:'data:embedded',label:t('ページに埋め込まれた画像'),pattern:null,isEmbedded:true};}
   let url;try{url=new URL(value);}catch{throw new Error('画像の取得先を確認できません。');}
   if(!['http:','https:'].includes(url.protocol)||url.username||url.password||!url.hostname||url.hostname.includes('*'))throw new Error('この取得先のプレビューには対応していません。');
   return {key:`${url.protocol}//${url.hostname}`,label:`${url.protocol}//${url.hostname}${url.port?`:${url.port}`:''}`,pattern:`${url.protocol}//${url.hostname}/*`,isEmbedded:false};
@@ -56,6 +57,9 @@ export async function acquireMediaFetchLease(operation,ownerId,{coordinator=imag
 }
 export function createPreviewController({ownerId=`preview-${unique()}`,permissions=globalThis.chrome?.permissions,
   sourceAccess=async()=>false,
+  // Previews start without a click, so page-chosen URLs on other sites must not
+  // carry the user's cookies. The owner names the URLs that may.
+  sendCredentials=()=>false,
   fetchImpl=globalThis.fetch,decodeImpl=decodeStaticImage,inspectImpl=inspectImage,readerImpl=readMediaBlob,
   coordinator=imageResourceCoordinator(),onInvalidate=()=>{},createObjectURL=blob=>URL.createObjectURL(blob),revokeObjectURL=url=>URL.revokeObjectURL(url)
 }={}){
@@ -119,7 +123,7 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
   };
   async function execute(job){
     const operation=createMediaOperation({signal:job.controller.signal,deadline:job.deadline,timeoutMs:PREVIEW_LIMITS.timeoutMs,idleTimeoutMs:PREVIEW_LIMITS.timeoutMs});
-    const reservations=[];let source,result,sourceLease,inspection,inspectionSettled=true,decoding,decodeSettled=true,finished=false,chargedBytes=0;
+    const reservations=[];let source,result,sourceLease,inspection,inspectionSettled=true,decoding,decodeSettled=true,finished=false,chargedBytes=0,fetchGrant;
     const acquire=amounts=>{
       const acquiring=coordinator.reserve(ownerId,amounts).then(async lease=>{
         if(operation.signal.aborted){await cleanup(lease.release());throw abortError(operation.signal);}
@@ -127,7 +131,7 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
       });
       // The UI wait can abort before the ledger grant arrives. Keep the
       // acquisition and its late release in drain's ownership until settled.
-      void cleanup(acquiring);return operation.wait(acquiring);
+      void cleanup(acquiring);if(amounts.fetches)fetchGrant=acquiring;return operation.wait(acquiring);
     };
     try {
       await operation.wait(verify(job));
@@ -136,7 +140,7 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
       const budget=PREVIEW_LIMITS.totalBytes-totalBytes;if(budget<=0)throw new Error('この作業ページのプレビュー取得量が上限に達しました。');
       // Reserve worst-case source bytes before the network can retain chunks.
       const receiveLease=await acquire({encodedBytes:Math.min(PREVIEW_LIMITS.maxBytes,budget)*2});sourceLease=receiveLease;
-      const sourceResult=await readerImpl(job.url,{fetchImpl,operation,maxBytes:Math.min(PREVIEW_LIMITS.maxBytes,budget),onBytes:({chunkBytes:bytes})=>{
+      const sourceResult=await readerImpl(job.url,{fetchImpl,operation,credentials:sendCredentials(job.url)?'include':'omit',maxBytes:Math.min(PREVIEW_LIMITS.maxBytes,budget),onBytes:({chunkBytes:bytes})=>{
         // Called by the reader only for bytes it is about to accept. Cumulative
         // accounting is never reset on a view change or a refused retry.
         if(!Number.isSafeInteger(bytes)||bytes<0||totalBytes+bytes>PREVIEW_LIMITS.totalBytes)throw new Error('この作業ページのプレビュー取得量が上限に達しました。');totalBytes+=bytes;chargedBytes+=bytes;
@@ -173,6 +177,10 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
     } finally {
       finished=true;operation.dispose();if(result?.release)void cleanup(result.release());source=null;result=null;
       const immediate=reservations.filter(reservation=>reservation!==sourceLease);
+      // The next job takes this slot only after the ledger has released it. A
+      // refused reservation is cached as that image's failure. (An aborted
+      // acquisition rejects after releasing its own late grant.)
+      if(fetchGrant)job.slotReleased=cleanup(fetchGrant.then(lease=>lease.release()));
       void cleanup(Promise.allSettled(immediate.map(reservation=>reservation.release())));
       if(sourceLease){
         const tails=[...(inspection&&!inspectionSettled?[inspection]:[]),...(decoding&&!decodeSettled?[decoding]:[])];
@@ -189,7 +197,7 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
     while(active<2&&queue.length){
       const job=queue.shift();if(!current(job)){forgetJob(job);job.completed=true;job.reject(abortError(job.controller.signal));continue;}
       active++;running.add(job);
-      execute(job).then(entry=>{job.completed=true;job.resolve(entry);},error=>{job.completed=true;if(current(job)){if(failures.size>=64)failures.delete(failures.keys().next().value);failures.set(job.key,{host:job.host.key,error});}job.reject(error);}).finally(()=>{active--;running.delete(job);forgetJob(job);pump();});
+      execute(job).then(entry=>{job.completed=true;job.resolve(entry);},error=>{job.completed=true;if(current(job)){if(failures.size>=64)failures.delete(failures.keys().next().value);failures.set(job.key,{host:job.host.key,error});}job.reject(error);}).finally(()=>{running.delete(job);forgetJob(job);Promise.resolve(job.slotReleased).then(()=>{active--;pump();});});
     }
   };
   const cancelUnused=job=>{

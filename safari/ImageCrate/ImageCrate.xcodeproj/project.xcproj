@@ -75,6 +75,18 @@
           "name": "Resources",
           "children": [
             {
+              "path": "../../../extension/onboarding.js",
+              "target-membership": [
+                "ImageCrate Extension (iOS)/resources",
+                "ImageCrate Extension (macOS)/resources",
+              ],
+            }, {
+              "path": "../../../extension/_locales",
+              "target-membership": [
+                "ImageCrate Extension (iOS)/resources",
+                "ImageCrate Extension (macOS)/resources",
+              ],
+            }, {
               "path": "../../../extension/preview-loader.js",
               "target-membership": [
                 "ImageCrate Extension (iOS)/resources",
@@ -88,6 +100,12 @@
               ],
             }, {
               "path": "../../../extension/web-share.js",
+              "target-membership": [
+                "ImageCrate Extension (iOS)/resources",
+                "ImageCrate Extension (macOS)/resources",
+              ],
+            }, {
+              "path": "../../../extension/zip-save.js",
               "target-membership": [
                 "ImageCrate Extension (iOS)/resources",
                 "ImageCrate Extension (macOS)/resources",
@@ -160,6 +178,18 @@
               ],
             }, {
               "path": "../../../extension/image-decode-worker.js",
+              "target-membership": [
+                "ImageCrate Extension (iOS)/resources",
+                "ImageCrate Extension (macOS)/resources",
+              ],
+            }, {
+              "path": "../../../extension/i18n.js",
+              "target-membership": [
+                "ImageCrate Extension (iOS)/resources",
+                "ImageCrate Extension (macOS)/resources",
+              ],
+            }, {
+              "path": "../../../extension/messages-en.js",
               "target-membership": [
                 "ImageCrate Extension (iOS)/resources",
                 "ImageCrate Extension (macOS)/resources",
@@ -338,7 +368,7 @@
           "$(inherited)",
           "@executable_path/Frameworks",
         ],
-        "MARKETING_VERSION": "1.0",
+        "MARKETING_VERSION": "0.1.0",
         "OTHER_LDFLAGS": [
           "-framework",
           "SafariServices",
@@ -393,8 +423,8 @@
           "$(inherited)",
           "@executable_path/../Frameworks",
         ],
-        "MACOSX_DEPLOYMENT_TARGET": "12.0",
-        "MARKETING_VERSION": "1.0",
+        "MACOSX_DEPLOYMENT_TARGET": "13.3",
+        "MARKETING_VERSION": "0.1.0",
         "OTHER_LDFLAGS": [
           "-framework",
           "SafariServices",
@@ -429,13 +459,13 @@
         "INFOPLIST_FILE": "iOS (Extension)/Info.plist",
         "INFOPLIST_KEY_CFBundleDisplayName": "ImageCrate Extension",
         "INFOPLIST_KEY_NSHumanReadableCopyright": "",
-        "IPHONEOS_DEPLOYMENT_TARGET": "15.0",
+        "IPHONEOS_DEPLOYMENT_TARGET": "17.0",
         "LD_RUNPATH_SEARCH_PATHS": [
           "$(inherited)",
           "@executable_path/Frameworks",
           "@executable_path/../../Frameworks",
         ],
-        "MARKETING_VERSION": "1.0",
+        "MARKETING_VERSION": "0.1.0",
         "OTHER_LDFLAGS": [
           "-framework",
           "SafariServices",
@@ -477,8 +507,8 @@
           "@executable_path/../Frameworks",
           "@executable_path/../../../../Frameworks",
         ],
-        "MACOSX_DEPLOYMENT_TARGET": "12.0",
-        "MARKETING_VERSION": "1.0",
+        "MACOSX_DEPLOYMENT_TARGET": "13.3",
+        "MARKETING_VERSION": "0.1.0",
         "OTHER_LDFLAGS": [
           "-framework",
           "SafariServices",

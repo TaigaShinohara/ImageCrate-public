@@ -95,7 +95,7 @@ export async function openMediaReader(url, options = {}) {
   };
   try {
     operation.check(); operation.touch();
-    const fetching = Promise.resolve(fetchImpl(url, {credentials:'include', referrerPolicy:'no-referrer',
+    const fetching = Promise.resolve(fetchImpl(url, {credentials:options.credentials === 'omit' ? 'omit' : 'include', referrerPolicy:'no-referrer',
       redirect:'error', signal:operation.signal}));
     // A fetch implementation can settle after its caller timed out. Discard
     // the late response instead of keeping a body alive without a consumer.

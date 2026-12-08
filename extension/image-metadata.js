@@ -4,6 +4,7 @@ const MAX_BYTES = 32 * 1024 * 1024;
 const MAX_PARTS = 8192;
 const MAX_FRAMES = 64;
 const MAX_FRAME_PIXELS = 64_000_000;
+const MAX_PROFILE_BYTES = 4 * 1024 * 1024;
 const MIME = {png:'image/png',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',bmp:'image/bmp',ico:'image/x-icon',svg:'image/svg+xml'};
 const failure = message => new Error(`画像を安全に確認できません（${message}）。元の形式での保存を試せます。`);
 function bytesOf(value) {
@@ -42,21 +43,21 @@ function exif(p,start,length) {
     let thumbnailOffset=0,thumbnailLength=0,embeddedWidth=0,embeddedHeight=0;
     for(let i=0;i<count;i++){
       step();const pos=base+2+i*12,tag=u16(pos,le),type=u16(pos+2,le),countValue=u32(pos+4,le);
-      const size=({1:1,2:1,3:2,4:4,5:8,7:1,9:4,10:8})[type];
+      const size=({1:1,2:1,3:2,4:4,5:8,6:1,7:1,8:2,9:4,10:8,11:4,12:8})[type];
       if(!size||countValue>65536)throw failure('EXIF項目');
       const lengthValue=size*countValue,at=lengthValue<=4?pos+8:start+u32(pos+8,le);
       if(at<start||at+lengthValue>end)throw failure('EXIF項目の範囲');
       const scalar=countValue===1&&(type===3||type===4)?(type===3?u16(at,le):u32(at,le)):0;
       if(tag===0x112){if(scalar<1||scalar>8)throw failure('EXIF回転');orientation=scalar;}
       if(tag===0x8769||tag===0x8825){if(type!==4||countValue!==1)throw failure('EXIF参照');pending.push(scalar);}
-      // SubIFDs, strips, tiles and embedded JPEG thumbnails are not decoded.
-      // Reject them rather than allow an unbounded second embedded image.
+      // SubIFDs, strips and tiles are unsupported. The common JPEG thumbnail is
+      // only range checked: no codec is asked to decode it.
       if([0x14a,0x111,0x117,0x144,0x145].includes(tag))throw failure('未対応のEXIF埋め込み画像');
       if(tag===0x201)thumbnailOffset=scalar;if(tag===0x202)thumbnailLength=scalar;
       if(tag===0x100||tag===0xa002)embeddedWidth=scalar;if(tag===0x101||tag===0xa003)embeddedHeight=scalar;
     }
     if(embeddedWidth||embeddedHeight){if(!embeddedWidth||!embeddedHeight)throw failure('EXIF寸法');dims(embeddedWidth,embeddedHeight);}
-    if(thumbnailOffset||thumbnailLength)throw failure('未対応のEXIF埋め込み画像');
+    if((thumbnailOffset||thumbnailLength)&&(thumbnailOffset<8||!thumbnailLength||thumbnailOffset+thumbnailLength>length))throw failure('EXIFサムネイルの範囲');
     pending.push(u32(base+2+count*12,le));
   }
   return orientation;
@@ -64,7 +65,8 @@ function exif(p,start,length) {
 function png(p,start=0,length=p.bytes.length) {
   const {bytes,need,u32,text,step,dims,frame,done}=p;need(start,length);
   if(length<33||!text(start,'\x89PNG\r\n\x1a\n'))throw failure('PNG署名');
-  const end=start+length;let pos=start+8,width=0,height=0,frames=0,declared=0,idat=false,ended=false,orientation=1;
+  const end=start+length;let pos=start+8,width=0,height=0,frames=0,declared=0,idat=false,ended=false,orientation=1,profile=null,keptFrom=0;
+  const kept=[];
   while(pos<end){
     step();need(pos,12);const size=u32(pos),type=String.fromCharCode(...bytes.subarray(pos+4,pos+8));
     if(size>end-pos-12)throw failure('PNG chunk範囲');const data=pos+8;
@@ -82,14 +84,24 @@ function png(p,start=0,length=p.bytes.length) {
     } else if(type==='IDAT'){if(!size)throw failure('PNG画素データ');idat=true;}
     else if(type==='fdAT'){if(!declared||!frames||size<4)throw failure('APNG画素データ');}
     else if(type==='eXIf'){orientation=exif(p,data,size);}
-    else if(['iCCP','zTXt','iTXt'].includes(type))throw failure('未対応の圧縮metadata');
+    else if(['iCCP','zTXt','iTXt'].includes(type)){
+      // Only a top-level PNG can be rewritten for the codec (see decodeRanges).
+      if(start!==0||length!==bytes.length)throw failure('未対応の圧縮metadata');
+      if(type==='iCCP'){
+        // The color profile reaches the codec; inspectImage bounds its inflation.
+        let name=data;while(name<data+size&&name-data<80&&bytes[name])name++;
+        if(profile||idat||name===data||name+2>=data+size||bytes[name]||bytes[name+1])throw failure('PNG color profile');
+        profile=[name+2,data+size];
+      } else {kept.push([keptFrom,pos]);keptFrom=pos+size+12;}
+    }
     else if(type==='IEND'){if(size||!idat||pos+12!==end)throw failure('PNG終端');ended=true;break;}
     else if(!/^[a-z][A-Za-z]{3}$/.test(type)&&!['PLTE'].includes(type))throw failure('未対応のPNG chunk');
     pos+=size+12;
   }
   if(!ended||declared&&frames!==declared)throw failure('PNGフレーム数・終端');
   if(!frames)frame(width,height);
-  return done('png',width,height,{frameCount:frames||1,orientation});
+  return done('png',width,height,{frameCount:frames||1,orientation,
+    ...(profile?{profileRange:profile}:{}),...(keptFrom?{decodeRanges:[...kept,[keptFrom,end]]}:{})});
 }
 function jpeg(p) {
   const {bytes,need,u16,text,step,dims,frame,done}=p;let pos=2,width=0,height=0,orientation=1,scan=false,ended=false;
@@ -106,7 +118,6 @@ function jpeg(p) {
       let blocks=0;for(let i=0;i<bytes[data+5];i++){const sample=bytes[data+7+i*3],x=sample>>>4,y=sample&15;if(x<1||x>4||y<1||y>4)throw failure('JPEG sampling');blocks+=x*y;}if(blocks>10)throw failure('JPEG sampling上限');
     } else if(marker>=0xc0&&marker<=0xcf&&![0xc4,0xc8,0xcc].includes(marker))throw failure('未対応のJPEG符号化');
     else if(marker===0xe1&&size>=6&&text(data,'Exif\0\0'))orientation=exif(p,data+6,size-6);
-    else if(marker===0xe2&&size>=4&&text(data,'MPF\0'))throw failure('未対応のJPEG埋め込み画像');
     pos+=length;
     if(marker===0xda){
       if(!width||size<6)throw failure('JPEG scan順序');scan=true;
@@ -114,12 +125,17 @@ function jpeg(p) {
       while(pos<bytes.length){if(bytes[pos++]!==255)continue;need(pos,1);if(bytes[pos]===0){pos++;continue;}if(bytes[pos]>=0xd0&&bytes[pos]<=0xd7){pos++;continue;}pos--;break;}
     }
   }
-  if(!width||!scan||!ended||pos!==bytes.length)throw failure('JPEG終端');frame(width,height);return done('jpeg',width,height,{orientation});
+  if(!width||!scan||!ended)throw failure('JPEG終端');frame(width,height);
+  // MPF secondary images, gain maps and other trailers follow the primary EOI.
+  // The codec receives only the inspected primary image.
+  return done('jpeg',width,height,{orientation,...(pos<bytes.length?{decodeRanges:[[0,pos]]}:{})});
 }
 function gif(p) {
   const {bytes,need,u16,step,frame,dims,done}=p;need(0,13);const width=u16(6,true),height=u16(8,true);dims(width,height);
   let pos=13+((bytes[10]&128)?3*(1<<((bytes[10]&7)+1)):0),frames=0,ended=false;need(0,pos);
-  const blocks=()=>{while(true){step();need(pos,1);const size=bytes[pos++];if(!size)return;need(pos,size);pos+=size;}};
+  // Sub-blocks hold at most 255 bytes of data, so they are not counted as parts:
+  // each one advances through the size-bounded file.
+  const blocks=()=>{while(true){need(pos,1);const size=bytes[pos++];if(!size)return;need(pos,size);pos+=size;}};
   while(pos<bytes.length){
     step();const type=bytes[pos++];if(type===0x3b){ended=true;break;}
     if(type===0x21){need(pos,1);const label=bytes[pos++];if(![0xf9,0xfe,0xff].includes(label))throw failure('未対応のGIF拡張');blocks();continue;}
@@ -244,5 +260,18 @@ export function inspectImageMetadata(value,limits={}) {
 }
 export async function inspectImage(blob,limits={}) {
   if(!blob||!Number.isSafeInteger(blob.size)||blob.size<=0||blob.size>(limits.maxBytes??MAX_BYTES))throw failure('ファイル容量の上限');
-  return inspectImageMetadata(await blob.arrayBuffer(),limits);
+  const buffer=await blob.arrayBuffer(),metadata=inspectImageMetadata(buffer,limits);
+  if(metadata.profileRange)await boundedInflate(new Uint8Array(buffer).subarray(...metadata.profileRange));
+  return metadata;
+}
+async function boundedInflate(compressed) {
+  let total=0;
+  try {
+    const reader=new Blob([compressed]).stream().pipeThrough(new DecompressionStream('deflate')).getReader();
+    for(let part=await reader.read();!part.done;part=await reader.read()){
+      total+=part.value.byteLength;
+      if(total>MAX_PROFILE_BYTES){await reader.cancel();break;}
+    }
+  } catch {throw failure('PNG color profile');}
+  if(total>MAX_PROFILE_BYTES)throw failure('PNG color profileの展開量');
 }

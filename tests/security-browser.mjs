@@ -3,6 +3,7 @@
 // Optional-permission native prompts remain a separate UI acceptance gate:
 // this copy pregrants only its two local fixture hosts, records real requests,
 // and explicitly reports initial-ungranted, denial/removal API-boundary fixtures.
+import {forceUILanguage} from './helpers/japanese-ui.mjs';
 import assert from 'node:assert/strict';
 import {cp,mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
@@ -16,6 +17,7 @@ const scratch=await mkdtemp(join(tmpdir(),'imagecrate-security-qa-'));
 const extension=join(scratch,'extension'),profile=join(scratch,'profile'),downloads=join(scratch,'downloads');
 const output=process.env.QA_OUTPUT_DIR||scratch;
 await Promise.all([cp(join(repo,'extension'),extension,{recursive:true}),mkdir(join(profile,'Default'),{recursive:true}),mkdir(downloads),mkdir(output,{recursive:true})]);
+await forceUILanguage(extension);
 await writeFile(join(profile,'Default','Preferences'),JSON.stringify({download:{default_directory:downloads,prompt_for_download:false}}));
 const manifestPath=join(extension,'manifest.json'),manifest=JSON.parse(await readFile(manifestPath,'utf8'));
 manifest.host_permissions=['http://127.0.0.1/*','http://localhost/*'];
@@ -210,8 +212,9 @@ try{
   assert.equal(await source.evaluate(()=>document.cookie.includes('imagecrate_qa_scope_a')),false,'the synthetic authentication cookie is HttpOnly');
   const aRequest=requestObservations.find(record=>record.host==='127.0.0.1'&&record.path==='/assets/a.svg'),bRequest=requestObservations.find(record=>record.host==='localhost'&&record.path==='/assets/b.svg');
   assert.ok(aRequest&&bRequest);assert.equal(aRequest.refererPresent,false);assert.equal(bRequest.refererPresent,false);
+  assert.equal(bRequest.syntheticCookieReceived,false,'a preview from another site carries no cookie');
   report.cookieObservation={httpOnly:true,sameSite:'Lax',hostAReceived:aRequest.syntheticCookieReceived,hostBReceived:bRequest.syntheticCookieReceived,hostAReferer:aRequest.refererPresent,hostBReferer:bRequest.refererPresent,crossHostResponseCORSPermission:false};
-  if(!aRequest.syntheticCookieReceived||!bRequest.syntheticCookieReceived)report.limits.push('At least one synthetic SameSite=Lax cookie was not sent by this browser configuration; authenticated preview availability is not established for that host.');
+  if(!aRequest.syntheticCookieReceived)report.limits.push('At least one synthetic SameSite=Lax cookie was not sent by this browser configuration; authenticated preview availability is not established for that host.');
   checked(`cross-host extension fetch succeeds without ACAO; synthetic HttpOnly Lax cookies observed A=${aRequest.syntheticCookieReceived}, B=${bRequest.syntheticCookieReceived}; Referer absent`);
   assert.deepEqual((await qa(scoped)).requests,[['http://127.0.0.1/*'],['http://localhost/*']]);
   assert.equal(await scoped.locator('.thumb img').evaluateAll(images=>images.every(image=>image.src.startsWith('blob:')&&image.naturalWidth<=384)),true);
@@ -235,7 +238,7 @@ try{
     assert.ok(geometry.top>=0&&geometry.bottom<=geometry.footerTop,'the shared permission action can be reached above the sticky save footer');assert.equal(geometry.beforeGrid,true);
     await cdn.screenshot({path:join(output,`cdn-permission-${width}.png`)});
   }
-  await cdn.setViewportSize({width:1280,height:1000});await cdn.locator('#query').fill('cdn-');await waitForCDNPermission();
+  await cdn.setViewportSize({width:1280,height:1000});await cdn.locator('#query').fill('cdn-');await cdn.locator('#query').dispatchEvent('change');await waitForCDNPermission();
   assert.equal(await cdnGrant.count(),1,'filter rerender does not duplicate the host action');assert.equal(cdnHits(),cdnBefore);assert.deepEqual((await qa(cdn)).requests,[]);
   await cdn.evaluate(()=>{__securityQA.denyRequest=true;});await cdnGrant.focus();await cdnGrant.press('Enter');
   await cdn.waitForFunction(()=>document.querySelector('.preview-access-message')?.textContent.includes('許可されませんでした')&&!document.querySelector('.preview-access-grant').disabled);
@@ -268,7 +271,7 @@ try{
   assert.deepEqual((await qa(cached)).requests,[],'an existing Chrome host grant starts previews without an extra permission request');
   assert.equal(await cached.locator('.image-select:checked').count(),0,'automatic previews do not select images');
   checked('permitted visible images start generated previews automatically with no extra prompt');
-  for(const query of ['cache.svg','','cache']){await cached.locator('#query').fill(query);await cached.waitForFunction(()=>{const image=document.querySelector('.thumb img');return image?.complete&&image.naturalWidth>0;});}
+  for(const query of ['cache.svg','','cache']){await cached.locator('#query').fill(query);await cached.locator('#query').dispatchEvent('change');await cached.waitForFunction(()=>{const image=document.querySelector('.thumb img');return image?.complete&&image.naturalWidth>0;});}
   assert.equal(hits('127.0.0.1','/assets/cache.svg'),cacheBefore+1,'filter rerenders reuse encoded/static cache');
   const shown=await cached.locator('.thumb img').getAttribute('src');
   report.permissionRemoval=await cached.evaluate(async()=>{
@@ -278,7 +281,7 @@ try{
     return {nativeSucceeded:native,nativeError,synchronouslyCleared,mode:native?'native optional removal':'required-grant contains/onRemoved boundary fixture'};
   });
   await cached.waitForFunction(shown=>!document.querySelector('.thumb img')&&__securityQA.urls.some(record=>record.url===shown&&record.revoked),shown);
-  const afterRemoval=hits('127.0.0.1','/assets/cache.svg');await cached.locator('#query').fill('');await pause(80);assert.equal(hits('127.0.0.1','/assets/cache.svg'),afterRemoval);
+  const afterRemoval=hits('127.0.0.1','/assets/cache.svg');await cached.locator('#query').fill('');await cached.locator('#query').dispatchEvent('change');await pause(80);assert.equal(hits('127.0.0.1','/assets/cache.svg'),afterRemoval);
   const cacheSession=(await stateFor(cached)).id;await until(async()=>(await ledgerFor(cacheSession)).length===0,'revoked cache reservations');
   if(!report.permissionRemoval.nativeSucceeded)assert.equal(report.permissionRemoval.synchronouslyCleared,true,'the removal event invalidates displayed URLs synchronously');
   assert.deepEqual((await qa(cached)).requests,[],'revocation never requests permission again automatically');
@@ -343,7 +346,7 @@ try{
 
   const queueStart=held.length,queued=await opened('/queue');
   await until(()=>held.slice(queueStart).length>=2,'two held preview fetches');assert.equal(held.slice(queueStart).filter(record=>!record.closed).length,2,'workspace fetch concurrency is two');
-  await queued.locator('#query').fill('no-synthetic-match');await until(()=>held.slice(queueStart).every(record=>record.closed),'last-consumer HTTP abort after filter change');
+  await queued.locator('#query').fill('no-synthetic-match');await queued.locator('#query').dispatchEvent('change');await until(()=>held.slice(queueStart).every(record=>record.closed),'last-consumer HTTP abort after filter change');
   const urlsBeforeLate=(await qa(queued)).urls.length;for(const record of held.slice(queueStart)){try{record.response.end(svg());}catch{}}
   await pause(80);assert.equal((await qa(queued)).urls.length,urlsBeforeLate);assert.equal(urlsBeforeLate,0);assert.equal((await qa(queued)).workersCreated,0);assert.equal(await queued.locator('.card').count(),0);
   checked('filtering away queued/inflight cards aborts their last consumer and never adopts a late HTTP result');await queued.close();

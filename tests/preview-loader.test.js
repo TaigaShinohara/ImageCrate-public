@@ -61,6 +61,30 @@ test('preview drain waits for actual asynchronous fetch lease release before a s
   assert.deepEqual(await resources.coordinator.snapshot(),{});await h.controller.dispose();
 });
 
+test('a cancelled load frees its slot only after the ledger releases it, so replacements are not refused',async()=>{
+  const resources=resource(),released=deferred();
+  const reserve=resources.coordinator.reserve.bind(resources.coordinator);
+  resources.coordinator.reserve=async(owner,amounts)=>{
+    const lease=await reserve(owner,amounts);
+    return amounts.fetches?{...lease,release:()=>released.promise.then(()=>lease.release())}:lease;
+  };
+  const started=[];
+  const h=harness({resources,fetch:(url,options)=>{
+    if(url.endsWith('/c'))return response();
+    started.push(url);return new Promise((_resolve,reject)=>options.signal.addEventListener('abort',()=>reject(options.signal.reason),{once:true}));
+  }});
+  h.allowed.add('https://images.test/*');
+  const abort=new AbortController(),first=h.controller.load('https://images.test/a',{signal:abort.signal});
+  const second=h.controller.load('https://images.test/b');second.catch(()=>{});
+  while(started.length<2)await turn();
+  abort.abort();await assert.rejects(first,{name:'AbortError'});
+  const third=h.controller.load('https://images.test/c');third.catch(()=>{});
+  for(let i=0;i<5;i++)await turn();
+  released.resolve();
+  assert.equal((await third).width,40);
+  await h.controller.dispose();
+});
+
 test('preview drain retains a pending ledger acquisition and its late asynchronous release',async()=>{
   const acquiring=deferred(),releasing=deferred(),released=deferred(),started=deferred();
   const resources={coordinator:{reserve(){started.resolve();return acquiring.promise;},async releaseOwner(){}}};
@@ -413,4 +437,15 @@ test('production cache/display budgets include old document instances while inje
   const injectedA=await coordinator.reserve('synthetic:old:preview',{fetches:2}),injectedB=await coordinator.reserve('synthetic:new:conversion',{fetches:2});
   assert.equal(Object.values(await coordinator.snapshot()).reduce((sum,entry)=>sum+(entry.fetches||0),0),4,'unknown injected owner shapes retain exact-owner budgeting');
   await injectedA.release();await injectedB.release();assert.deepEqual(await coordinator.snapshot(),{});
+});
+
+test('previews send cookies only for URLs the owner allows',async()=>{
+  for(const [allowed,expected] of [[false,'omit'],[true,'include']]){
+    let seen;
+    const controller=createPreviewController({permissions:{contains:async()=>true},sendCredentials:()=>allowed,
+      coordinator:{reserve:async()=>({release:async()=>{}}),releaseOwner:async()=>{}},
+      readerImpl:async(url,options)=>{seen=options.credentials;throw new Error('stop here');}});
+    await assert.rejects(controller.load('https://images.test/a.png'),/stop here/);
+    assert.equal(seen,expected);
+  }
 });

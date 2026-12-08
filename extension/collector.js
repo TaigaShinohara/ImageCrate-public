@@ -5,52 +5,26 @@ export function collect(options = {}) {
   const LIMIT = 500, NODE_LIMIT = 12000, TTL = 5 * 60 * 1000;
   const SEEN_LIMIT = 4096, SEEN_BYTES = 2 * 1024 * 1024, DATA_LIMIT = 524288;
   const registry = globalThis[KEY] ||= { controller: null, replay: null, groups: new WeakMap(), nextGroup: 0 };
+  // A <form> control named "getAttribute" shadows the method on that element.
+  const attr = (el, name) => (globalThis.Element?.prototype.getAttribute || el.getAttribute).call(el, name);
   const empty = (scanId = null, extra = {}) => ({ items: [], notices: [], cursor: null, retryCursor: null, hasMore: false, scanId, ...extra });
   const token = () => globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
   // These are cooperative application work limits. DOM/style/URL native calls
   // remain browser operations; this does not impose a native execution deadline.
   const DEFAULT_WORK = { attributeChars: 1048576, urlChars: 131072, descriptorChars: 64,
-    callChars: 131072, callAttempts: 4096, callMillis: 25,
+    callChars: 4194304, callAttempts: 16384, callMillis: 200,
     scanChars: 16777216, scanAttempts: 65536, scanNodes: 100000,
-    mutationRecords: 512, mutationNodes: 2048, roots: 256, documents: 32 };
+    roots: 256, documents: 32 };
   const boundedLimits = supplied => Object.fromEntries(Object.entries(DEFAULT_WORK).map(([name, maximum]) => {
     const value = Number(supplied?.[name]);
     return [name, Number.isFinite(value) && value > 0 ? Math.min(maximum, Math.max(1, Math.floor(value))) : maximum];
   }));
-  const mutationsMatter = (records, limits, used = { records: 0, nodes: 0 }) => {
-    // Never copy a page-sized NodeList or flatten a mutation batch. If checking
-    // it would exceed the budget, conservatively invalidate the continuation.
-    if (records.length > limits.mutationRecords - used.records) return true;
-    for (let index = 0; index < records.length; index++) {
-      used.records++;
-      const record = records[index];
-      if (record.type === 'attributes') return true;
-      if (record.type !== 'childList') continue;
-      for (const list of [record.addedNodes, record.removedNodes]) {
-        if (!list) continue;
-        if (list.length > limits.mutationNodes - used.nodes) return true;
-        for (let node = 0; node < list.length; node++) {
-          used.nodes++;
-          if (list[node].nodeType === 1) return true;
-        }
-      }
-    }
-    return false;
-  };
   const cleanup = state => {
     if (!state) return;
     clearTimeout(state.timer);
-    for (const observer of state.observers) { try { observer.disconnect(); } catch { /* release the remaining roots too */ } }
-    for (const [target, type, listener] of state.listeners) {
-      try { target.removeEventListener(type, listener, true); } catch { /* detached frame */ }
-    }
-    state.observers.length = 0; state.listeners.length = 0; state.walkers.length = 0;
+    state.walkers.length = 0;
     state.active = null; state.pending = null; state.nextElement = null;
     state.docs.clear(); state.roots.clear(); state.seen.clear(); state.dataUrls.clear(); state.seenBytes = 0;
-  };
-  const invalidate = state => {
-    state.invalidated = true;
-    cleanup(state);
   };
   const clearReplay = () => { clearTimeout(registry.replay?.timer); registry.replay = null; };
   let state = registry.controller;
@@ -72,21 +46,22 @@ export function collect(options = {}) {
   // snapshot. Retry its held candidate using the caller's current byte budget.
   const continuationCursor = retryEmptyPage ? state?.cursor : options.cursor;
   if (options.cursor) {
-    if (!state || state.cursor !== continuationCursor || state.expiresAt <= Date.now() || state.invalidated) {
+    if (!state || state.cursor !== continuationCursor || state.expiresAt <= Date.now()) {
       if (state && state.expiresAt <= Date.now()) { cleanup(state); registry.controller = null; }
       return empty(state?.scanId, { invalidated: true, notices: ['続きの取得位置が無効になりました。取得済み候補は残っています。元ページから取り直してください。'] });
     }
-    // Deliver queued mutation records even when calls happen in one JS task.
-    const mutations = { records: 0, nodes: 0 };
-    for (const observer of state.observers) {
-      if (mutationsMatter(observer.takeRecords(), state.limits, mutations)) { invalidate(state); break; }
+    // The page may keep changing between calls. A live TreeWalker follows those
+    // changes; only a walker stranded on a removed node restarts from its root,
+    // and the seen map suppresses what was already delivered. Navigation drops
+    // this registry, so a cursor never crosses documents.
+    for (const { walker, root } of state.walkers) {
+      if (walker.currentNode?.isConnected === false && walker.currentNode !== root) walker.currentNode = root;
     }
-    if (state.invalidated) return empty(state.scanId, { invalidated: true, notices: ['元ページが変わったため続きは取得できません。取得済み候補を確認するか、取り直してください。'] });
   } else {
     cleanup(state); clearReplay();
-    state = { scanId: token(), cursor: null, invalidated: false, expiresAt: 0, timer: null,
+    state = { scanId: token(), cursor: null, expiresAt: 0, timer: null,
       walkers: [], active: null, pending: null, nextElement: null, docs: new Set(), roots: new Set(),
-      observers: [], listeners: [], seen: new Map(), seenBytes: 0, dataUrls: new Set(), dataBytes: 0,
+      seen: new Map(), seenBytes: 0, dataUrls: new Set(), dataBytes: 0,
       limits: boundedLimits(options.workLimits), work: { chars: 0, attempts: 0, nodes: 0 } };
     const sourceURL = document.URL || document.location?.href || document.baseURI || '';
     state.sourceURL = typeof sourceURL === 'string' && sourceURL.length <= DEFAULT_WORK.urlChars ? sourceURL : '';
@@ -116,25 +91,13 @@ export function collect(options = {}) {
     if (!id) { id = `imagecrate-${++registry.nextGroup}`; registry.groups.set(element, id); }
     return id;
   };
-  const observeRoot = (root, doc) => {
-    const Observer = doc?.defaultView?.MutationObserver || globalThis.MutationObserver;
-    if (Observer) {
-      const observer = new Observer(records => { if (mutationsMatter(records, limits)) invalidate(state); });
-      try {
-        observer.observe(root, { subtree: true, childList: true, attributes: true,
-          attributeFilter: ['src', 'srcset', 'data-src', 'data-original', 'data-lazy-src', 'data-srcset', 'sizes', 'media', 'type', 'style', 'class', 'width', 'height', 'alt', 'href'] });
-        state.observers.push(observer);
-      } catch { try { observer.disconnect(); } catch { /* detached root */ } }
-    }
-  };
   const pushRoot = (root, doc) => {
     if (state.roots.has(root)) return false;
     if (state.roots.size >= limits.roots) { notices.add('取得対象のDOMルート数を制限しました。'); return false; }
     try {
       const walker = doc.createTreeWalker(root, 1);
       state.roots.add(root);
-      observeRoot(root, doc);
-      state.walkers.push({ walker, doc });
+      state.walkers.push({ walker, doc, root });
       return true;
     } catch { notices.add('取得できないDOMルートがありました。'); return false; }
   };
@@ -143,12 +106,6 @@ export function collect(options = {}) {
     if (state.docs.size >= limits.documents) { notices.add('取得対象の埋め込み文書数を制限しました。'); return; }
     if (!pushRoot(doc, doc)) return;
     state.docs.add(doc);
-    const onLoad = event => {
-      if (['IMG', 'IFRAME', 'FRAME', 'SOURCE', 'LINK'].includes(event.target?.tagName)) invalidate(state);
-    };
-    const onResize = () => invalidate(state);
-    try { if (doc.addEventListener) { doc.addEventListener('load', onLoad, true); state.listeners.push([doc, 'load', onLoad]); } } catch { /* detached frame */ }
-    try { if (doc.defaultView?.addEventListener) { doc.defaultView.addEventListener('resize', onResize, true); state.listeners.push([doc.defaultView, 'resize', onResize]); } } catch { /* detached frame */ }
   };
   if (!options.cursor) pushDocument(document);
   const nextElement = () => {
@@ -167,7 +124,7 @@ export function collect(options = {}) {
       const parsed = new URL(raw, base); parsed.hash = '';
       const url = parsed.href;
       if (parsed.username || parsed.password || url.length > limits.urlChars) return null;
-      if (!/^https?:$/.test(parsed.protocol) && !/^data:image\/(png|jpe?g|gif|webp|avif|svg\+xml|bmp|x-icon);/i.test(url)) {
+      if (!/^https?:$/.test(parsed.protocol) && !/^data:image\/(png|jpe?g|gif|webp|avif|svg\+xml|bmp|x-icon)[;,]/i.test(url)) {
         if (parsed.protocol === 'blob:') notices.add('ページ内blob画像は今回の直接保存に未対応です。');
         return null;
       }
@@ -295,14 +252,24 @@ export function collect(options = {}) {
     const isCurrent = !!active.current && url === active.current;
     const width = isCurrent ? image?.naturalWidth || 0 : 0;
     const height = isCurrent ? image?.naturalHeight || 0 : 0;
-    return { source, attribute, groupId: source === 'background' ? `${groupFor(el)}-background` : groupFor(picture || el), descriptor,
+    return { source, attribute, groupId: source === 'background' ? `${groupFor(el)}-background`
+        : groupFor(source === 'link' ? el.querySelector('picture') || el.querySelector('img') : picture || el), descriptor,
       descriptorType: descriptor ? descriptor.slice(-1) : '', descriptorValue: descriptor ? Number.parseFloat(descriptor) : 0,
-      media: source === 'background' ? '' : (el.getAttribute('media') || '').slice(0, 256),
-      type: source === 'background' ? '' : (el.getAttribute('type') || '').slice(0, 80),
+      media: source === 'background' ? '' : (attr(el, 'media') || '').slice(0, 256),
+      type: source === 'background' ? '' : (attr(el, 'type') || '').slice(0, 80),
       alt: source === 'background' ? '' : (image?.alt || '').slice(0, 160), isCurrent: source === 'background' ? false : isCurrent,
       width: source === 'background' ? 0 : width, height: source === 'background' ? 0 : height,
       dimensionSource: source !== 'background' && width && height ? 'source' : 'unknown' };
   };
+  const LAZY = ['data-src', 'data-original', 'data-lazy-src'];
+  const LAZY_SETS = ['data-srcset', 'data-lazy-srcset'];
+  const BACKGROUNDS = ['data-bg', 'data-bg-src', 'data-background', 'data-background-image', 'data-lazy-bg'];
+  const IMAGE_PATH = /\.(?:jpe?g|png|gif|webp|avif|bmp|svg|ico)(?:[?#]|$)/i;
+  // A lazy loader's stand-in is only skipped when a real source is declared.
+  const placeholder = (el, raw) => typeof raw === 'string'
+    && (raw.startsWith('data:') ? raw.length <= 2048
+      : /(?:^|\/)(?:blank|placeholder|spacer|loading|lazy|transparent|pixel|1x1)(?:[-_.][\w.-]{0,32})?\.(?:gif|png|svg|jpe?g|webp)(?:\?|$)/i.test(raw.slice(0, 2048)))
+    && [...LAZY, ...LAZY_SETS].some(name => { const value = attr(el, name); return value && value !== raw; });
   const prepareRaw = (active, raw, source, attribute, descriptor = '', counted = false) => {
     if (typeof raw !== 'string' || !raw) return true;
     if (!counted && !charge('attempts')) return false;
@@ -348,20 +315,38 @@ export function collect(options = {}) {
         continue;
       }
       if (active.stage === 'current') {
-        if (!prepareRaw(active, active.image?.currentSrc, 'img', 'currentSrc')) return null;
+        const current = active.image?.currentSrc;
+        if (!(current && placeholder(active.image, current)) && !prepareRaw(active, current, 'img', 'currentSrc')) return null;
         active.stage = 'direct';
       } else if (active.stage === 'direct') {
-        const attributes = ['src', 'data-src', 'data-original', 'data-lazy-src'];
-        if (active.el.tagName === 'IMG' && active.index < attributes.length) {
+        const tag = String(active.el.tagName).toUpperCase();
+        const attributes = tag === 'IMG' ? ['src', ...LAZY] : tag === 'VIDEO' ? ['poster']
+          : tag === 'IMAGE' ? ['href', 'xlink:href'] : tag === 'A' ? ['href'] : [];
+        if (active.index < attributes.length) {
           const attribute = attributes[active.index];
-          if (!prepareRaw(active, active.el.getAttribute(attribute), 'img', attribute)) return null;
+          let value = attr(active.el, attribute);
+          if (tag === 'IMG' && attribute === 'src' && placeholder(active.el, value)) value = null;
+          // A link is a candidate only as the full-size target of its thumbnail.
+          if (tag === 'A' && !(value && value.length <= limits.urlChars && IMAGE_PATH.test(value) && active.el.querySelector?.('img'))) value = null;
+          if (!prepareRaw(active, value, tag === 'A' ? 'link' : 'img', attribute)) return null;
           active.index++;
         } else { active.stage = 'sets'; active.index = 0; }
       } else if (active.stage === 'sets') {
-        const attributes = ['srcset', 'data-srcset'];
+        const attributes = ['srcset', ...LAZY_SETS];
         if ((active.el.tagName === 'IMG' || active.el.tagName === 'SOURCE' && active.picture) && active.index < attributes.length) {
           const attribute = attributes[active.index];
-          if (!prepareParser(active, active.el.getAttribute(attribute), 'srcset', attribute)) return null;
+          if (!prepareParser(active, attr(active.el, attribute), 'srcset', attribute)) return null;
+          active.index++;
+        } else { active.stage = 'lazy-background'; active.index = 0; }
+      } else if (active.stage === 'lazy-background') {
+        if (active.index < BACKGROUNDS.length) {
+          const attribute = BACKGROUNDS[active.index];
+          const value = attr(active.el, attribute);
+          if (value && value.length <= limits.attributeChars && /url\(/i.test(value.slice(0, 256))) {
+            if (!prepareParser(active, value, 'background', attribute)) return null;
+          } else if (value && /^(?:https?:|data:image\/|\.{0,2}\/)|\.(?:jpe?g|png|gif|webp|avif|bmp|svg)(?:\?|$)/i.test(value.slice(0, limits.urlChars))) {
+            if (!prepareRaw(active, value, 'background', attribute)) return null;
+          }
           active.index++;
         } else active.stage = 'background';
       } else if (active.stage === 'background') {

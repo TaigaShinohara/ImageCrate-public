@@ -2,12 +2,22 @@ import { fileLabel, extensionOf, matchesImage, summarizeJobs, formatBytes, publi
 import { getDirectory, putDirectory, deleteDirectory, getLastDestination, putLastDestination, getRememberDestination } from './directory-store.js';
 import { Gallery, candidateCatalog } from './gallery.js';
 import { writeImage, writeBlob } from './directory-writer.js';
-import { convertImage } from './image-converter.js';
-import { createMediaOperation, openMediaReader } from './media-reader.js';
+import { convertImage, canEncodeWebP } from './image-converter.js';
+import { createMediaOperation } from './media-reader.js';
 import { acquireMediaFetchLease, createPreviewController } from './preview-loader.js';
-import { resolveImageFilename } from './image-format.js';
 import { ZipArchive } from './zip-writer.js';
-import { shareOrDownloadZip } from './web-share.js';
+import { createZipDelivery, fitsZip, readOriginalBlob, zipByteLimit } from './zip-save.js';
+import { canShareFiles } from './web-share.js';
+import { MEDIA_LIMITS } from './media-limits.js';
+import { transferBudgetRemaining, transferOutputBudgetRemaining } from './transfer-budget.js';
+import { createOnboardingController, getPainOption, shouldAutoShowOnboarding } from './onboarding.js';
+import { t, tr, locale, localizeDocument, lacksDownloads } from './i18n.js';
+
+localizeDocument();
+if (lacksDownloads()) {
+  document.getElementById('help-preview').textContent=t('プレビューは、すでに許可した配信元と、開いたページと同じ配信元の画像を自動で表示します。別の配信元は、一覧上部のボタンを押したときだけアクセス許可を求めます。保存するには配信元の許可が必要です。');
+  document.getElementById('help-save').textContent=t('保存先・フォルダ名・保存形式は画面下の「変更」から指定できます。最初は元の形式のまま、ページ名のZIPファイルにまとめます。');
+}
 
 const KIND = 'images';
 const $ = id => document.getElementById(id);
@@ -16,10 +26,9 @@ const instance = crypto.randomUUID();
 const resourceOwner=`${sessionId}:${instance}:conversion`;
 const previewOwner=`${sessionId}:${instance}:preview`;
 const hasDownloadId=job=>Number.isSafeInteger(job?.downloadId)&&job.downloadId>=0;
-const isMobileClient = () => (typeof navigator !== 'undefined' && (navigator.maxTouchPoints > 0 || /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '')));
+const isMobileClient = () => (typeof navigator !== 'undefined' && (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '') || /Macintosh/.test(navigator.userAgent || '') && navigator.maxTouchPoints > 1));
 const hasChromeDownloads = () => (typeof chrome !== 'undefined' && Boolean(chrome?.downloads?.download));
 let state, selected = new Set(), visible = [], loading = false, requestPending = false, pollRunning = false;
-let recorder = null;
 let draft=null, draftHandle=null, draftPermission='prompt', settingsGeneration=0;
 let draftRemember=true, draftRememberPolicy=null, rememberLoading=false;
 let uiWrites=Promise.resolve(), pendingSelections=0, measureTimer, measureUpdates=new Map();
@@ -27,6 +36,10 @@ let settings, directoryHandle = null, directoryPermission = 'prompt', managedRun
 let batchDirectoryHandle = null, batchDirectoryPermission = 'prompt';
 let settingsWrites = Promise.resolve();
 let closingSettings = false;
+let onboardingHint = '';
+// Jobs already inside a ZIP that has not been handed over yet, and that handover.
+const zipStaged = new Map();
+let zipDelivery = null;
 
 // A converted download owns its Blob URL until Chrome reports a terminal state.
 const convertedURLs = new Map();
@@ -41,7 +54,10 @@ async function send(type, extra = {}) {
   return response.data;
 }
 function error(error) { $('error').textContent=publicError(error); $('error').hidden=false; }
-function clearError() { $('error').hidden=true; }
+function clearError() { $('error').hidden=true; $('save-error').hidden=true; saveStatus(''); }
+// Results of the footer's save controls are reported next to those controls.
+function saveError(error) { $('save-error').textContent=publicError(error); $('save-error').hidden=false; }
+function saveStatus(text) { $('save-status').textContent=text; $('save-status').hidden=!text; }
 function element(tag, cls, text) { const e = document.createElement(tag); if(cls)e.className=cls; if(text !== undefined)e.textContent=text; return e; }
 function icon(name) {
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
@@ -49,6 +65,17 @@ function icon(name) {
   const use=document.createElementNS(svg.namespaceURI,'use');use.setAttribute('href',`#icon-${name}`);svg.append(use);return svg;
 }
 let widthSlider = null, heightSlider = null;
+// Dragging and typing fire per pixel and per key. Rebuild the list once the
+// input settles, and write the UI state once per adjustment.
+const FILTER_DELAY_MS = 120;
+let filterTimer = null;
+function applyFilters() {
+  clearTimeout(filterTimer);filterTimer=null;
+  if(!state)return;
+  renderImages();persistUI(gallery.viewPatch()).catch(error);
+}
+function scheduleFilters() { clearTimeout(filterTimer);filterTimer=setTimeout(applyFilters,FILTER_DELAY_MS); }
+function flushFilters() { if(filterTimer!==null)applyFilters(); }
 function updateResetButtons() {
   const widthActive = (Number($('width')?.value) || 0) > 0 || (Number($('max-width')?.value) || 0) > 0;
   const heightActive = (Number($('height')?.value) || 0) > 0 || (Number($('max-height')?.value) || 0) > 0;
@@ -66,12 +93,12 @@ function resetFilters() {
 }
 function renderFilterState(filters) {
   const conditions=[];
-  if(filters.width)conditions.push({id:'width',label:`幅 ${filters.width}px以上`});
-  if(filters.maxWidth)conditions.push({id:'max-width',label:`幅 ${filters.maxWidth}px以下`});
-  if(filters.height)conditions.push({id:'height',label:`高さ ${filters.height}px以上`});
-  if(filters.maxHeight)conditions.push({id:'max-height',label:`高さ ${filters.maxHeight}px以下`});
+  if(filters.width)conditions.push({id:'width',label:t('幅 {n}px以上',{n:filters.width})});
+  if(filters.maxWidth)conditions.push({id:'max-width',label:t('幅 {n}px以下',{n:filters.maxWidth})});
+  if(filters.height)conditions.push({id:'height',label:t('高さ {n}px以上',{n:filters.height})});
+  if(filters.maxHeight)conditions.push({id:'max-height',label:t('高さ {n}px以下',{n:filters.maxHeight})});
   if(filters.type)conditions.push({id:'type',label:filters.type.toUpperCase()});
-  if(filters.excludeAdLike)conditions.push({id:'exclude-ad-like',label:'広告らしい画像を除外'});
+  if(filters.excludeAdLike)conditions.push({id:'exclude-ad-like',label:t('広告らしい画像を除外')});
   const quickAd=$('quick-ad-filter');
   if(quickAd){quickAd.setAttribute('aria-pressed',String(filters.excludeAdLike===true));quickAd.dataset.active=String(filters.excludeAdLike===true);}
   $('filter-count').textContent=conditions.length;$('filter-count').hidden=!conditions.length;
@@ -83,7 +110,7 @@ function renderFilterState(filters) {
   $('active-filters').replaceChildren();
   for(const condition of conditions) {
     const chip=element('button','filter-chip');chip.type='button';chip.dataset.filter=condition.id;
-    chip.append(element('span','',condition.label),icon('close'));chip.setAttribute('aria-label',`${condition.label}の条件を解除`);
+    chip.append(element('span','',condition.label),icon('close'));chip.setAttribute('aria-label',t('{label}の条件を解除',{label:condition.label}));
     chip.addEventListener('click',()=>{
       if(condition.id==='exclude-ad-like')$(condition.id).checked=false;
       else if(condition.id==='type')$(condition.id).value='';
@@ -92,7 +119,7 @@ function renderFilterState(filters) {
         widthSlider?.syncFromInputs();
         heightSlider?.syncFromInputs();
       }
-      renderImages();persistUI(gallery.viewPatch()).catch(error);
+      applyFilters();
     });
     $('active-filters').append(chip);
   }
@@ -105,11 +132,12 @@ function isBusy() { return loading || requestPending || managedRunning || closin
 function jobFor(url) { return state.jobs.find(job=>job.url===url) || state.history?.find(job=>job.url===url); }
 function jobLabel(job) {
   if (!job) return '';
-  if (job.status === 'complete') return `保存完了${job.typeKnown===false?' · 形式不明':''}${job.actualFilename?' · '+job.actualFilename.split(/[\\/]/).pop():''}`;
-  if (job.status === 'interrupted') return `中断 · ${job.error || '再試行できます'}`;
-  if (job.status === 'queued') return '順番待ち';
-  if(state.batch?.format && state.batch.format !== 'original' && !hasDownloadId(job)) return `変換・保存中 · ${formatBytes(job.bytesReceived)}`;
-  return `保存中 · ${formatBytes(job.bytesReceived)}${job.totalBytes > 0 ? ' / '+formatBytes(job.totalBytes) : ''}`;
+  if (job.status === 'complete') return `${t('保存完了')}${job.typeKnown===false?` · ${t('形式不明')}`:''}${job.actualFilename?' · '+job.actualFilename.split(/[\\/]/).pop():''}`;
+  if (job.status === 'interrupted') return `${t('中断')} · ${job.error ? tr(job.error) : t('再試行できます')}`;
+  if (job.status === 'queued') return t('順番待ち');
+  if (zipStaged.has(job.id)) return t('ZIPに追加済み · 保存待ち');
+  if(state.batch?.format && state.batch.format !== 'original' && !hasDownloadId(job)) return t('変換・保存中 · {size}',{size:formatBytes(job.bytesReceived)});
+  return `${t('保存中 · {size}',{size:formatBytes(job.bytesReceived)})}${job.totalBytes > 0 ? ' / '+formatBytes(job.totalBytes) : ''}`;
 }
 function statusElement(item) { const span = element('span','item-status',jobLabel(jobFor(item.url))); span.dataset.url=item.url;span.dataset.state=jobFor(item.url)?.status || '';  return span; }
 function applyState(next) {
@@ -134,7 +162,8 @@ function persistUI(patch) {
   });
   uiWrites=task;return task;
 }
-const previews=createPreviewController({ownerId:previewOwner,sourceAccess:url=>send('preview-access',{url}),onInvalidate:()=>gallery.refreshPreviews()});
+const previews=createPreviewController({ownerId:previewOwner,sourceAccess:url=>send('preview-access',{url}),
+  sendCredentials:url=>{try{return new URL(url).origin===new URL(state.url).origin;}catch{return false;}},onInvalidate:()=>gallery.refreshPreviews()});
 const gallery=new Gallery({getState:()=>state,getSelected:()=>selected,previews,
   onSelect:urls=>persistUI({selectedURLs:urls}),onView:patch=>persistUI(patch).catch(error),onError:error,
   onRender:items=>{visible=items;updateSummary();},
@@ -155,33 +184,33 @@ chrome.tabs.onRemoved.addListener(sourceChanged);
 function updateSummary() {
   if(!state) return;
   const batch=summarizeJobs(state.jobs), busy=isBusy();
-  $('scan').disabled=busy || Boolean(recorder?.busy);$('next-page').disabled=busy;$('continuation-hint').hidden=!state.scan?.hasMore;
+  $('scan').disabled=busy;$('next-page').disabled=busy;$('continuation-hint').hidden=!state.scan?.hasMore;
   document.body.dataset.loading=String(loading);
   $('grid').setAttribute('aria-busy',String(loading));
-  $('batch').textContent=batch.total ? `今回 ${batch.total}件中 ${batch.complete}件保存完了 · ${batch.interrupted}件中断${batch.active ? ` · ${batch.active}件処理中` : ''}` : '';
+  $('batch').textContent=batch.total ? `${t('今回 {total}件中 {complete}件保存完了 · {interrupted}件中断',batch)}${batch.active ? t(' · {n}件処理中',{n:batch.active}) : ''}` : '';
   $('batch-panel').hidden=!batch.total;
   $('batch-progress').max=batch.total || 1;
-  $('batch-progress').value=batch.complete + batch.interrupted;
-  $('batch-progress').setAttribute('aria-valuetext',`${batch.total}件中 ${batch.complete}件保存完了、${batch.interrupted}件中断`);
+  $('batch-progress').value=batch.complete + batch.interrupted + state.jobs.filter(job=>job.status==='in_progress'&&zipStaged.has(job.id)).length;
+  $('batch-progress').setAttribute('aria-valuetext',t('{total}件中 {complete}件保存完了、{interrupted}件中断',batch));
   $('footer').dataset.batchState=batch.active ? 'active' : batch.interrupted ? 'interrupted' : batch.total ? 'complete' : '';
   $('cancel').hidden=!batch.active;
   $('retry').hidden=!batch.interrupted || batch.active > 0;
   $('retry').disabled=requestPending || managedRunning || state.jobs.some(job=>job.outcomeUnknown);
   const reconnect=state.batch?.destination==='directory' && batchDirectoryHandle && batchDirectoryPermission!=='granted';
-  $('retry').textContent=reconnect?'今回の保存先へ再接続':`中断${batch.interrupted}件を再試行`;
+  $('retry').textContent=reconnect?t('今回の保存先へ再接続'):t('中断{n}件を再試行',{n:batch.interrupted});
   $('prepare-failed').hidden=!batch.interrupted || !!batch.active;
   gallery.setBusy(busy);
   if(settings) renderDestination();
   if(KIND === 'images') {
     const visibleURLs=new Set(gallery.visible.map(i=>i.url));
     const hidden=[...selected].filter(url=>!visibleURLs.has(url)).length;
-    $('selection').textContent=`選択${selected.size}件${hidden ? ` · 非表示${hidden}件を含む` : ''}`;
+    $('selection').textContent=`${t('選択{n}件',{n:selected.size})}${hidden ? t(' · 非表示{n}件を含む',{n:hidden}) : ''}`;
     $('footer').dataset.selected=String(selected.size > 0);
-    $('selection-hint').textContent=hidden ? '非表示の画像も保存します' : selected.size ? '選んだ画像をまとめて保存' : '画像をクリックして選択';
+    $('selection-hint').textContent=hidden ? t('非表示の画像も保存します') : selected.size ? t('選んだ画像をまとめて保存') : t(onboardingHint || '画像をクリックして選択');
     const failedScope=state.ui?.saveScope==='failed' && state.ui.failedBatchId===state.batch?.id;
     $('recovery-summary').hidden=!failedScope;$('recovery-cancel').hidden=!failedScope;
-    $('recovery-summary').textContent=`中断した${batch.interrupted}件を新しい保存先・形式で保存します。通常の選択${selected.size}件は保持します。`;
-    $('save-label').textContent=failedScope?`中断${batch.interrupted}件を新しく保存`:`選択${selected.size}件を保存`;
+    $('recovery-summary').textContent=t('中断した{n}件を新しい保存先・形式で保存します。通常の選択{selected}件は保持します。',{n:batch.interrupted,selected:selected.size});
+    $('save-label').textContent=failedScope?t('中断{n}件を新しく保存',{n:batch.interrupted}):t('選択{n}件を保存',{n:selected.size});
     $('save').disabled=!(failedScope?batch.interrupted:selected.size) || busy;
     $('select-visible').disabled=busy || !gallery.visible.length;
     $('clear').disabled=busy || !selected.size;
@@ -200,21 +229,21 @@ function renderImages() {
   renderFilterState(filters);gallery.render();visible=gallery.visible;updateSummary();
 }
 async function scan(continuation=false) {
-  if(isBusy() || recorder?.busy) return;
+  if(isBusy()) return;
   const isInitial = !state.scanned;
-  loading=true;clearError();updateSummary();$('message').textContent='画像を探しています…';
+  loading=true;clearError();updateSummary();$('message').textContent=t('画像を探しています…');
   try { await uiWrites.catch(()=>{});applyState(await send('scan',{continuation}));render();const added=state.scan?.addedURLs?.length || 0;
-    $('message').textContent=state.scan?.workLimited ? '処理量で区切りました。「続きの候補」で再開できます。選択した画像は保持しています。'
-      : state.scan?.scanLimited ? '取得の上限に達しました。取得済みの画像を確認してください。'
-      : continuation?`次の${state.items.length}件の候補を取得`
-      : isInitial ? `${state.items.length}件の候補を取得`
-      : added ? `${state.items.length}件の候補を取得 · 今回追加${added}件`
-      : `${state.items.length}件の候補を取得`; }
-  catch(e){error(e);$('message').textContent='取得できませんでした。元ページからやり直せます。';}
+    const total=state.items.length;
+    $('message').textContent=state.scan?.workLimited ? t('処理量で区切りました。「続きの候補」で再開できます。選択した画像は保持しています。')
+      : state.scan?.scanLimited ? t('取得の上限に達しました。取得済みの画像を確認してください。')
+      : continuation?t('続きを取得 · 合計{total}件（追加{added}件）',{total,added})
+      : added && !isInitial ? t('{total}件の候補を取得 · 今回追加{added}件',{total,added})
+      : t('{total}件の候補を取得',{total}); }
+  catch(e){error(e);$('message').textContent=t('取得できませんでした。元ページからやり直せます。');}
   finally {loading=false;updateSummary();}
 }
 function render() {
-  $('notices').textContent=state.notices.join(' ');$('notices').hidden=!state.notices.length;
+  $('notices').textContent=state.notices.map(tr).join(' ');$('notices').hidden=!state.notices.length;
   renderImages();
 }
 async function saveURLs(urls) {
@@ -226,7 +255,7 @@ async function saveURLs(urls) {
   const permission = requiresWorkspace(settings) ? requestImageAccess(urls) : Promise.resolve(true);
   requestPending=true;clearError();updateSummary();
   try {
-    if(!await permission) throw new Error('画像の配信元へのアクセスが許可されませんでした。選択は残っています。再度許可するか、Chromeのダウンロード先・元の形式で保存できます。');
+    if(!await permission) throw new Error(lacksDownloads()?'画像の配信元へのアクセスが許可されませんでした。選択は残っています。もう一度保存を押して許可してください。':'画像の配信元へのアクセスが許可されませんでした。選択は残っています。再度許可するか、Chromeのダウンロード先・元の形式で保存できます。');
     if(settings.destination === 'directory' && await directoryHandle.queryPermission({mode:'readwrite'}) !== 'granted') {
       directoryPermission='prompt';openSettings();throw new Error('フォルダへの書き込み許可を再確認してください。');
     }
@@ -240,7 +269,7 @@ async function saveURLs(urls) {
       requestPending=false;await runManagedBatch(state.batch.destination === 'directory' ? directoryHandle : null);
     }
   } catch(e) {
-    error(e);
+    saveError(e);
     if(requiresWorkspace(state?.batch) && summarizeJobs(state.jobs).active && !managedRunning) await interruptManagedJobs(publicError(e)).catch(()=>{});
   } finally {requestPending=false;updateSummary();}
 }
@@ -258,8 +287,8 @@ async function jobAction(type) {
     try {
       batchDirectoryPermission=await permission;
       if(batchDirectoryPermission !== 'granted') throw new Error('今回の保存先への書き込みが許可されませんでした。中断分はそのまま残っています。');
-      $('message').textContent='今回の保存先への書き込みを許可しました。「中断分を再試行」で保存を再開できます。';
-    } catch(e) {error(e);} finally {requestPending=false;updateSummary();}
+      saveStatus(t('今回の保存先への書き込みを許可しました。「中断分を再試行」で保存を再開できます。'));
+    } catch(e) {saveError(e);} finally {requestPending=false;updateSummary();}
     return;
   }
   const permission=managed ? requestImageAccess(state.jobs.filter(j=>j.status === 'interrupted').map(j=>j.url)) : Promise.resolve(true);
@@ -275,14 +304,14 @@ async function jobAction(type) {
     }
     applyState(await send(type));
     if(managed) {requestPending=false;await runManagedBatch(handle);}
-  } catch(e) {error(e);} finally {requestPending=false;updateSummary();}
+  } catch(e) {saveError(e);} finally {requestPending=false;updateSummary();}
 }
 
 function requestImageAccess(urls) {
   const origins=permissionOrigins(urls);
   return origins.length ? chrome.permissions.request({origins}) : Promise.resolve(true);
 }
-function settingsError(message) {$('settings-error').textContent=message;$('settings-error').hidden=false;}
+function settingsError(message) {$('settings-error').textContent=message instanceof Error?publicError(message):tr(message);$('settings-error').hidden=false;}
 async function readRememberPreference(generation, preserveDraft=false) {
   rememberLoading=true;renderDestination();
   try {
@@ -299,7 +328,7 @@ function openSettings() {
   if(!settings || !state || isBusy()) return;
   draft={...settings};draftHandle=directoryHandle;draftPermission=directoryPermission;settingsGeneration++;
   draftRememberPolicy=null;draftRemember=true;rememberLoading=true;
-  $('settings-description').textContent='保存する場所・まとめるフォルダ名・保存形式を指定できます。適用後に保存ボタンを押してください。';
+  $('settings-description').textContent=t('保存する場所・まとめるフォルダ名・保存形式を指定できます。適用後に保存ボタンを押してください。');
   $('folder-name').value=draft.folderName;$('output-format').value=draft.format || 'original';$('settings-error').hidden=true;
   $('save-settings').showModal();renderDestination();
   readRememberPreference(settingsGeneration);
@@ -329,7 +358,7 @@ async function closeSettings() {
   const candidate={...draft},handle=draftHandle,permission=draftPermission,rememberPolicy=draftRememberPolicy;
   const rememberChange=draftRemember!==rememberPolicy.remember ? {remember:draftRemember,expectedRevision:rememberPolicy.revision} : {};
   if(candidate.destination==='directory' && !handle){settingsError('保存するフォルダを選んでください。');return;}
-  closingSettings=true;renderDestination();$('settings-done').disabled=true;$('settings-done').textContent='設定を保存中…';
+  closingSettings=true;renderDestination();$('settings-done').disabled=true;$('settings-done').textContent=t('設定を保存中…');
   const accept=async next=>{
     settings={...next.saveSettings};directoryHandle=handle;directoryPermission=permission;applyState(next);
     try {await putLastDestination({handle,destination:settings.destination},rememberChange);}
@@ -344,7 +373,7 @@ async function closeSettings() {
     // must follow a newer OFF policy, including after a failed Apply/retry.
     await readRememberPreference(settingsGeneration,Object.hasOwn(rememberChange,'remember'));
   }
-  finally {closingSettings=false;$('settings-done').disabled=false;$('settings-done').textContent='設定を適用';renderDestination();updateSummary();if(!$('save-settings').open)$('destination-change').focus();}
+  finally {closingSettings=false;$('settings-done').disabled=false;$('settings-done').textContent=t('設定を適用');renderDestination();updateSummary();if(!$('save-settings').open)$('destination-change').focus();}
 }
 function persistSettings() {return send('settings',{settings:{...settings}});}
 function renderDestination() {
@@ -352,25 +381,28 @@ function renderDestination() {
   const applied=saveSettings(settings,state.title);$('destination-summary').textContent=destinationLabel(applied);$('destination-summary').title=destinationLabel(applied);
   $('format-summary').textContent=formatLabel(applied.format);
   $('directory-warning').hidden=!requiresWorkspace(applied);
-  $('directory-warning').textContent=applied.destination==='zip'?'ZIPファイルを作成して保存します。処理中はこのタブを開いたままにしてください。':applied.format!=='original'?'画像を変換して保存します。処理中はこのタブを開いたままにしてください。':'選択したフォルダへ保存します。保存中はこのタブを開いたままにしてください。';
+  $('directory-warning').textContent=applied.destination==='zip'?t('ZIPファイルを作成して保存します。処理中はこのタブを開いたままにしてください。'):applied.format!=='original'?t('画像を変換して保存します。処理中はこのタブを開いたままにしてください。'):t('選択したフォルダへ保存します。保存中はこのタブを開いたままにしてください。');
   $('destination-change').disabled=isBusy();
-  $('batch-destination').textContent=state.batch?`今回の保存先: ${destinationLabel(state.batch)}`:'';
+  $('batch-destination').textContent=state.batch?t('今回の保存先: {destination}',{destination:destinationLabel(state.batch)}):'';
   $('batch-destination').title=$('batch-destination').textContent;
-  $('batch-format').textContent=state.batch?`今回の形式: ${formatLabel(state.batch.format)}`:'';
+  $('batch-format').textContent=state.batch?t('今回の形式: {format}',{format:formatLabel(state.batch.format)}):'';
   if(!draft)return;
   const resolved=saveSettings(draft,state.title),custom=draft.destination==='directory',zipping=draft.destination==='zip',converting=resolved.format!=='original';
   $('destination-preview').textContent=destinationLabel(resolved);
   $('destination-downloads').checked=!custom&&!zipping;$('destination-directory').checked=custom;$('destination-zip').checked=zipping;
   $('remember-destination').checked=draftRemember;
-  $('remember-destination-help').textContent=rememberLoading?'次回用の保存先設定を読み込んでいます…':!draftRememberPolicy?'次回用の保存先設定を読み込めませんでした。設定を開き直してください。':`現在の次回用設定: ${draftRememberPolicy.remember?'ON':'OFF'}。OFFで次回用の保存先を忘れます。現在の作業の再読み込み・中断分の再開に必要な参照は保持します。`;
+  $('remember-destination-help').textContent=rememberLoading?t('次回用の保存先設定を読み込んでいます…'):!draftRememberPolicy?t('次回用の保存先設定を読み込めませんでした。設定を開き直してください。'):t('現在の次回用設定: {value}。OFFで次回用の保存先を忘れます。現在の作業の再読み込み・中断分の再開に必要な参照は保持します。',{value:draftRememberPolicy.remember?'ON':'OFF'});
   $('remember-destination').setAttribute('aria-busy',String(rememberLoading));
-  $('chosen-directory').textContent=draftHandle?`選択した「${draftHandle.name}」`:'フォルダを選んで保存';
-  $('directory-status').textContent=!draftHandle?'保存するフォルダを選んでください。':draftPermission==='granted'?'このフォルダに保存できます。':'保存前にフォルダへの書き込み許可を確認してください。';
+  const folderPicker=Boolean(window.showDirectoryPicker);
+  $('chosen-directory').textContent=!folderPicker?t('このブラウザはフォルダの指定に対応していません。ZIPファイルで保存してください。'):draftHandle?t('選択した「{name}」',{name:draftHandle.name}):t('フォルダを選んで保存');
+  $('downloads-caption').textContent=hasChromeDownloads()?t('ImageCrateフォルダの中に保存'):t('このブラウザでは使えません。ZIPファイルで保存してください。');
+  $('choose-directory').hidden=!folderPicker;
+  $('directory-status').textContent=!folderPicker?'':!draftHandle?t('保存するフォルダを選んでください。'):draftPermission==='granted'?t('このフォルダに保存できます。'):t('保存前にフォルダへの書き込み許可を確認してください。');
   $('directory-reconnect').hidden=!custom || !draftHandle || draftPermission==='granted';$('directory-details').hidden=!custom || converting;
   $('format-details').hidden=!converting;$('format-help').hidden=converting;
-  $('format-details').textContent=`アニメーションは最初の1コマの静止画になります。複雑なSVG・AVIFなど、安全に検査できない画像は変換せず、元形式で保存できます。${resolved.format==='jpg'?'JPEGの透明部分は白背景です。':'透明部分は保持します。'}変換は付属情報の完全な除去や匿名化を保証するものではありません。画像の配信元へのアクセス許可を確認する場合があります。処理中はこのタブを開いたままにしてください。`;
+  $('format-details').textContent=[t('アニメーションは最初の1コマの静止画になります。複雑なSVG・AVIFなど、安全に検査できない画像は変換せず、元形式で保存できます。'),resolved.format==='jpg'?t('JPEGの透明部分は白背景です。'):t('透明部分は保持します。'),t('変換は付属情報の完全な除去や匿名化を保証するものではありません。画像の配信元へのアクセス許可を確認する場合があります。処理中はこのタブを開いたままにしてください。')].join(locale==='ja'?'':' ');
   $('folder-adjustment').hidden=!draft.folderName.trim() || resolved.folderName===draft.folderName;
-  $('folder-adjustment').textContent=`作成する名前: ${resolved.folderName}`;
+  $('folder-adjustment').textContent=t('作成する名前: {name}',{name:resolved.folderName});
   const busy=closingSettings || requestPending;
   for(const control of $('save-settings').querySelectorAll('input,select,button'))control.disabled=busy;
   $('destination-directory').disabled=busy || !draftHandle;$('choose-directory').disabled=busy || !window.showDirectoryPicker;
@@ -412,28 +444,34 @@ async function managedState(type,extra={},operation) {
   const pending=send(type,extra).then(next=>{applyState(next);return next;});
   try{return await operation.wait(pending);}finally{if(owned)operation.dispose();}
 }
-async function readOriginalBlob(url, filename, options = {}) {
-  const { operation, onProgress, onBytes, fetchImpl = fetch } = options;
-  operation.check();
-  const source = await openMediaReader(url, { ...options, operation, onProgress, onBytes, fetchImpl });
-  const chunks = [];
-  let chunk;
-  while (!(chunk = await source.read()).done) {
-    chunks.push(chunk.value);
-  }
-  const blob = new Blob(chunks, { type: source.mime || 'application/octet-stream' });
-  const prefix = chunks[0]?.subarray(0, 64) || new Uint8Array(0);
-  const resolved = resolveImageFilename(filename, source.mime, prefix);
-  return {
-    blob,
-    bytesReceived: source.bytesReceived,
-    filename: resolved.filename,
-    formatKnown: resolved.known
+// Keeps the finished ZIP until it is handed over or the user stops. Returns
+// whether the staged images may be reported as saved.
+async function deliverZip(blob,filename,count,signal) {
+  const sharing=canShareFiles();
+  const messages={
+    ready:t('ZIP（{count}件）を作成しました。まだ保存していません。「ZIPを保存・共有」を押してください。',{count}),
+    working:t('ZIPの保存先を開いています…'),
+    cancelled:t('共有を閉じたため、まだ保存していません。もう一度保存できます。やめる場合は「保存を停止」を押してください。'),
+    blocked:t('まだ保存していません。「ZIPを保存・共有」をもう一度押してください。'),
+    downloaded:t('ダウンロードを開始しました。ファイルを確認できたら「保存できた」を押してください。見つからない場合は、もう一度保存できます。')
   };
+  const delivery=createZipDelivery({blob,filename,signal,onState:(name,failure)=>{
+    if(name==='failed')saveError(failure);else saveStatus(messages[name]);
+    $('zip-confirm').hidden=!delivery.downloaded;
+    $('zip-deliver').textContent=delivery.downloaded?t('もう一度ダウンロード'):t('ZIPを保存・共有');
+  }});
+  zipDelivery=delivery;
+  $('zip-confirm').hidden=true;$('zip-deliver').textContent=t('ZIPを保存・共有');$('zip-delivery').hidden=false;
+  saveStatus(messages.ready);
+  // A download needs no activation. Sharing does, and a long save outlives it.
+  if(!signal.aborted&&(!sharing||navigator.userActivation?.isActive))void delivery.attempt();
+  try {return await delivery.done;}
+  finally {zipDelivery=null;$('zip-delivery').hidden=true;saveStatus('');}
 }
 async function runManagedBatch(handle) {
   managedRunning=true;managedController=new AbortController();$('cancel').disabled=false;updateSummary();
-  gallery.suspendPreviews();
+  gallery.suspendPreviews({keepShown:true});
+  zipStaged.clear();
   const controller=managedController,batchId=state.batch.id;
   let updates=Promise.resolve(),progressQueued=null,progressTask=null;
   const report=update=> {
@@ -449,7 +487,7 @@ async function runManagedBatch(handle) {
         await managedState('managed-update',{batchId,updates:[latest]});
       }
     })();
-    updates=progressTask.catch(e=>{progressQueued=null;controller.abort();error(e);}).finally(()=>{progressTask=null;});
+    updates=progressTask.catch(e=>{progressQueued=null;controller.abort();saveError(e);}).finally(()=>{progressTask=null;});
   };
   try {
     const batch={...state.batch};
@@ -459,8 +497,32 @@ async function runManagedBatch(handle) {
       try{folder=await preparation.wait(handle.getDirectoryHandle(batch.folderName,{create:true}));}finally{preparation.dispose();}
     }
     const zipArchive = batch.destination === 'zip' ? new ZipArchive() : null;
+    const zipLimit=zipByteLimit();let zipBytes=0,zipFull=0;
+    // Adding to the archive is not saving: the job stays in progress until the
+    // whole ZIP has been handed over.
+    const stage=async(job,filename,data,details,settle)=>{
+      await settle('complete',data.size);
+      await zipArchive.addFile(filename,data);
+      zipBytes+=data.size;zipStaged.set(job.id,{id:job.id,status:'complete',...details,filename,actualFilename:filename});
+      await report({id:job.id,status:'in_progress',bytesReceived:details.bytesReceived});
+    };
+    const countRest=()=>state.jobs.filter(other=>['queued','in_progress'].includes(other.status)&&!zipStaged.has(other.id)).length;
+    // Close this ZIP while the save budget can still hold any next image.
+    // Otherwise the rest would fail on a shrunken limit instead of moving on.
+    const [needInput,needOutput]=batch.format && batch.format !== 'original'
+      ? [MEDIA_LIMITS.converter.maxInputBytes,MEDIA_LIMITS.converter.maxOutputBytes]
+      : [MEDIA_LIMITS.original.maxBytes,MEDIA_LIMITS.original.maxBytes];
+    const budgetFull=()=>zipStaged.size>0&&(transferBudgetRemaining(state.batch.transferBudget)<needInput
+      ||transferOutputBudgetRemaining(state.batch.transferBudget)<needOutput);
+    const overflow=async(job,size,settle)=>{
+      if(fitsZip(zipBytes,size,zipLimit))return false;
+      zipFull=countRest();
+      await settle('interrupted');
+      return true;
+    };
     for(const job of [...state.jobs].filter(j=>j.status === 'queued')) {
       if(controller.signal.aborted) break;
+      if(zipArchive&&budgetFull()){zipFull=countRest();break;}
       let lastProgress=0,sourceBytes=0,operation,blob,reserved=false,reservationKnown=false,fileCommitted=false,resourcesSettled,fetchLease;
       try {
         // The worker persists a conservative reservation before any fetch.
@@ -495,9 +557,8 @@ async function runManagedBatch(handle) {
           sourceBytes=Math.max(sourceBytes,blob.sourceBytes||0);
           if(controller.signal.aborted) throw new DOMException('停止しました。','AbortError');
           if(zipArchive) {
-            await zipArchive.addFile(job.filename, blob);
-            fileCommitted=true;await settle('complete',blob.size);
-            await report({id:job.id,status:'complete',bytesReceived:sourceBytes,typeKnown:true,actualFilename:job.filename});
+            if(await overflow(job,blob.size,settle))break;
+            await stage(job,job.filename,blob,{bytesReceived:sourceBytes,typeKnown:true},settle);
           } else if(folder) {
             // Local output is a separate accounting unit, not a second network
             // transfer of the original source bytes.
@@ -532,10 +593,9 @@ async function runManagedBatch(handle) {
           }
         } else if(zipArchive) {
           const result=await readOriginalBlob(job.url,job.filename,options);
-          sourceBytes=result.bytesReceived;fileCommitted=true;
-          await zipArchive.addFile(result.filename, result.blob);
-          await settle('complete',result.bytesReceived);
-          await report({id:job.id,status:'complete',...result,typeKnown:result.formatKnown,actualFilename:result.filename});
+          sourceBytes=result.bytesReceived;
+          if(await overflow(job,result.blob.size,settle))break;
+          await stage(job,result.filename,result.blob,{bytesReceived:sourceBytes,typeKnown:result.formatKnown},settle);
         } else {
           const result=await writeImage(folder,job.filename,job.url,options);
           sourceBytes=result.bytesReceived;fileCommitted=true;await settle('complete',result.bytesReceived);
@@ -544,7 +604,8 @@ async function runManagedBatch(handle) {
       } catch(e) {
         resourcesSettled=e.resourcesSettled;
         sourceBytes=Math.max(sourceBytes,Number.isSafeInteger(e.bytesReceived)?e.bytesReceived:0);
-        const uncertain=Boolean(e.outcomeUnknown || fileCommitted || reserved&&!reservationKnown);
+        // Nothing of a ZIP exists outside this page, so its outcome is never in doubt.
+        const uncertain=!zipArchive&&Boolean(e.outcomeUnknown || fileCommitted || reserved&&!reservationKnown);
         if(uncertain)controller.abort();
         const reason=uncertain?'書き込みの結果を確認できません。保存先のファイルを確認してから新しい保存として準備してください。'
           :controller.signal.aborted?'停止しました。中断分を再試行できます。':e.name==='NotFoundError'?'保存先が見つかりません。保存先を選び直して、中断分を新しい保存として準備してください。':publicError(e);
@@ -571,15 +632,24 @@ async function runManagedBatch(handle) {
       }
     }
     await updates;
-    if(zipArchive && zipArchive.entries.length > 0 && !controller.signal.aborted) {
-      const zipBlob = zipArchive.generate();
-      const zipName = `${batch.folderName || 'ImageCrate'}.zip`;
-      await shareOrDownloadZip(zipBlob, zipName);
-      $('message').textContent = `ZIPファイル（${zipArchive.entries.length}件）を保存しました。`;
+    if(zipArchive) {
+      let delivered=false;
+      if(zipStaged.size && !controller.signal.aborted) {
+        updateSummary();
+        delivered=await deliverZip(zipArchive.generate(),`${batch.folderName || 'ImageCrate'}.zip`,zipStaged.size,controller.signal);
+      }
+      if(delivered) {
+        const saved=[...zipStaged.values()];zipStaged.clear();
+        await managedState('managed-update',{batchId,updates:saved});
+        if(zipFull)await managedState('zip-continue',{batchId});
+        saveStatus(`${t('ZIPファイル（{count}件）を保存しました。',{count:saved.length})}${zipFull?t('容量の上限を超える{count}件は「中断分を再試行」で次のZIPに保存できます。',{count:zipFull}):''}`);
+      }
+      if(!delivered) await interruptManagedJobs(controller.signal.aborted?'停止しました。中断分を再試行できます。':'ZIPに保存できませんでした。中断分を再試行できます。');
+      else if(zipFull) await interruptManagedJobs('1つのZIPの容量上限に達しました。このZIPに入らなかった画像は、再試行で次のZIPに保存できます。');
     }
     if(controller.signal.aborted) await interruptManagedJobs('停止しました。中断分を再試行できます。');
-  } catch(e) {const reason=e.name==='NotFoundError'?'保存先フォルダが見つかりません。保存先を選び直して、中断分を新しい保存として準備してください。':publicError(e);error(new Error(reason));await interruptManagedJobs(reason).catch(()=>{});}
-  finally {managedRunning=false;managedController=null;$('cancel').disabled=false;updateSummary();if(!document.hidden)gallery.resumePreviews();}
+  } catch(e) {const reason=e.name==='NotFoundError'?'保存先フォルダが見つかりません。保存先を選び直して、中断分を新しい保存として準備してください。':publicError(e);saveError(new Error(reason));await interruptManagedJobs(reason).catch(()=>{});}
+  finally {zipStaged.clear();managedRunning=false;managedController=null;$('cancel').disabled=false;updateSummary();if(!document.hidden)gallery.resumePreviews();}
 }
 
 $('destination-change').addEventListener('click',openSettings);
@@ -590,16 +660,19 @@ $('choose-directory').addEventListener('click',()=>chooseDirectory().catch(setti
 $('directory-reconnect').addEventListener('click',reconnectDirectory);
 for(const mode of ['downloads','directory','zip'])$(`destination-${mode}`).addEventListener('change',()=>{if(!draft)return;draft.destination=mode;draft.directoryName=draftHandle?.name || '';renderDestination();});
 $('folder-name').addEventListener('input',()=>{if(draft){draft.folderName=$('folder-name').value;renderDestination();}});
+canEncodeWebP().then(supported=>{if(!supported)$('output-format').querySelector?.('option[value="webp"]')?.remove();});
 $('output-format').addEventListener('change',()=>{if(draft){draft.format=$('output-format').value;renderDestination();}});
 $('remember-destination').addEventListener('change',()=>{if(draft && draftRememberPolicy){draftRemember=$('remember-destination').checked;renderDestination();}});
 $('folder-reset').addEventListener('click',()=>{if(draft){draft.folderName=state.title;$('folder-name').value=draft.folderName;renderDestination();$('folder-name').focus();}});
 window.addEventListener('beforeunload',event=>{if(managedRunning || requiresWorkspace(state?.batch) && summarizeJobs(state.jobs).active){event.preventDefault();event.returnValue='';}});
 $('source').addEventListener('click',()=>send('source').catch(error));$('scan').addEventListener('click',()=>scan(false));$('next-page').addEventListener('click',()=>scan(true));
+$('zip-deliver').addEventListener('click',()=>void zipDelivery?.attempt());
+$('zip-confirm').addEventListener('click',()=>zipDelivery?.confirm());
 $('retry').addEventListener('click',()=>jobAction('retry'));$('cancel').addEventListener('click',()=>jobAction('cancel'));
 $('prepare-failed').addEventListener('click',async()=>{
   if(isBusy())return;
   const urls=state.jobs.filter(j=>j.status==='interrupted').map(j=>j.url);
-  try {await persistUI({saveScope:'failed',failedBatchId:state.batch.id});openSettings();$('settings-description').textContent=`中断した${urls.length}件を、新しい保存先・形式で保存する設定です。他の選択は保持します。適用後に「中断${urls.length}件を新しく保存」を押してください。`;}
+  try {await persistUI({saveScope:'failed',failedBatchId:state.batch.id});openSettings();$('settings-description').textContent=t('中断した{n}件を、新しい保存先・形式で保存する設定です。他の選択は保持します。適用後に「中断{n}件を新しく保存」を押してください。',{n:urls.length});}
   catch(e){error(e);}
 });
 $('reset-filters').addEventListener('click',()=>{resetFilters();persistUI(gallery.viewPatch()).catch(error);$('query').focus();});
@@ -636,10 +709,7 @@ function createDualRangeController({ wrapId, highlightId, minThumbId, maxThumbId
     minInput.value = currentMin;
     maxInput.value = currentMax >= maxLimit ? 0 : currentMax;
     updateVisuals();
-    if (state) {
-      renderImages();
-      persistUI(gallery.viewPatch()).catch(error);
-    }
+    scheduleFilters();
   }
 
   function syncFromInputs() {
@@ -683,6 +753,8 @@ function createDualRangeController({ wrapId, highlightId, minThumbId, maxThumbId
     };
     thumb.addEventListener('pointerup', release);
     thumb.addEventListener('pointercancel', release);
+    thumb.addEventListener('pointerup', flushFilters);
+    thumb.addEventListener('keyup', flushFilters);
 
     thumb.addEventListener('keydown', e => {
       const step = e.shiftKey ? 100 : 10;
@@ -722,15 +794,16 @@ function createDualRangeController({ wrapId, highlightId, minThumbId, maxThumbId
     currentMin = Math.min(maxLimit, val);
     if (currentMax < currentMin) currentMax = currentMin;
     updateVisuals();
-    if (state) { renderImages(); persistUI(gallery.viewPatch()).catch(error); }
+    scheduleFilters();
   });
 
   maxInput.addEventListener('input', () => {
     const val = Math.max(0, Number(maxInput.value) || 0);
     currentMax = val === 0 ? maxLimit : Math.min(maxLimit, Math.max(currentMin, val));
     updateVisuals();
-    if (state) { renderImages(); persistUI(gallery.viewPatch()).catch(error); }
+    scheduleFilters();
   });
+  for (const input of [minInput, maxInput]) input.addEventListener('change', flushFilters);
 
   updateVisuals();
 
@@ -764,31 +837,45 @@ heightSlider = createDualRangeController({
   maxInputId: 'max-height'
 });
 
-$('reset-width')?.addEventListener('click', () => {
-  widthSlider?.reset();
-  if (state) {
-    renderImages();
-    persistUI(gallery.viewPatch()).catch(error);
-  }
-});
+$('reset-width')?.addEventListener('click', () => { widthSlider?.reset(); applyFilters(); });
+$('reset-height')?.addEventListener('click', () => { heightSlider?.reset(); applyFilters(); });
 
-$('reset-height')?.addEventListener('click', () => {
-  heightSlider?.reset();
-  if (state) {
-    renderImages();
-    persistUI(gallery.viewPatch()).catch(error);
-  }
-});
-
-for(const id of ['query','type','exclude-ad-like'])$(id).addEventListener('input',()=>{if(state){renderImages();persistUI(gallery.viewPatch()).catch(error);}});
+$('query').addEventListener('input',scheduleFilters);
+$('query').addEventListener('change',flushFilters);
+for(const id of ['type','exclude-ad-like'])$(id).addEventListener('input',applyFilters);
 $('quick-ad-filter')?.addEventListener('click',()=>{
   const el=$('exclude-ad-like');
-  if(el&&state){el.checked=!el.checked;renderImages();persistUI(gallery.viewPatch()).catch(error);}
+  if(el&&state){el.checked=!el.checked;applyFilters();}
 });
-$('select-visible').addEventListener('click',()=>{const urls=[...new Set([...selected,...gallery.visible.map(i=>i.url)])];persistUI({selectedURLs:urls}).then(()=>gallery.sync()).catch(error);});
+window.addEventListener('pagehide',flushFilters);
+$('select-visible').addEventListener('click',()=>{flushFilters();const urls=[...new Set([...selected,...gallery.visible.map(i=>i.url)])];persistUI({selectedURLs:urls}).then(()=>gallery.sync()).catch(error);});
 $('clear').addEventListener('click',()=>persistUI({selectedURLs:[]}).then(()=>renderImages()).catch(error));
 $('recovery-cancel').addEventListener('click',()=>persistUI({saveScope:'selection',failedBatchId:null}).catch(error));
 $('save').addEventListener('click',()=>saveURLs(state.ui?.saveScope==='failed'&&state.ui.failedBatchId===state.batch?.id?state.jobs.filter(j=>j.status==='interrupted').map(j=>j.url):[...selected]));
+const onboarding = createOnboardingController({
+  dialog: $('onboarding'),
+  onComplete: ({ skipped, answers }) => {
+    if (!skipped && answers?.painPoint) {
+      // The guide only points at controls. It never hides images by itself.
+      const pain = getPainOption(answers.painPoint);
+      onboardingHint = pain.workspaceHint;
+      updateSummary();
+      if (pain.highlight) document.querySelector(pain.highlight)?.classList.add('ob-destination-pulse');
+    }
+    const firstCardInput = document.querySelector('.image-select:not(:disabled)');
+    if (firstCardInput) firstCardInput.focus();
+    else $('gallery-heading')?.focus();
+  }
+});
+globalThis.__onboarding = onboarding;
+$('open-onboarding')?.addEventListener('click', () => {
+  const help = $('help');
+  if (help?.open) {
+    help.open = false;
+    help.querySelector('summary')?.setAttribute('aria-expanded', 'false');
+  }
+  onboarding?.open(true);
+});
 let scrollTimer;window.addEventListener('scroll',()=>{if(!state)return;clearTimeout(scrollTimer);scrollTimer=setTimeout(()=>persistUI(gallery.viewPatch()).catch(error),200);},{passive:true});
 try {
   state=await send('hello');selected=new Set(state.selectedURLs || []);$('source-title').textContent=state.title;$('source-title').title=state.title;
@@ -821,6 +908,7 @@ try {
     else {state=await commitSettings(initial,directoryHandle);sessionSettings=state.saveSettings;}
   }
   settings={format:'original',...sessionSettings};
+  if(settings.destination==='downloads'&&!hasChromeDownloads())settings.destination='zip';
   if(settings.destination==='directory'&&directoryHandle)settings.directoryName=directoryHandle.name;
   $('folder-name').value=settings.folderName;$('output-format').value=settings.format;renderDestination();
   try{$('source-domain').textContent=new URL(state.url).hostname;}catch{}
@@ -828,7 +916,8 @@ try {
   widthSlider?.syncFromInputs();
   heightSlider?.syncFromInputs();
   render();
-  if(!state.scanned)await scan();else{$('message').textContent='前回の取得結果を表示';applyState(await send('get'));}
+  if(!state.scanned)await scan();else{$('message').textContent=t('前回の取得結果を表示');applyState(await send('get'));}
+  if(shouldAutoShowOnboarding())onboarding?.open(false);
   requestAnimationFrame(()=>window.scrollTo(0,state.ui?.scrollY || 0));
   setInterval(async()=>{if(pollRunning||loading||requestPending||!state)return;pollRunning=true;try{if(summarizeJobs(state.jobs).active)applyState(await send('get'));}catch(e){error(e);}finally{pollRunning=false;}},1000);
-} catch(e){error(e);$('message').textContent='元ページで拡張アイコンを押し直してください。';$('scan').disabled=true;}
+} catch(e){error(e);$('message').textContent=t('元ページで拡張アイコンを押し直してください。');$('scan').disabled=true;}

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {deflateSync} from 'node:zlib';
 import {inspectImageMetadata,inspectImage} from '../extension/image-metadata.js';
 import {renderStaticImage} from '../extension/image-decode-worker.js';
 const ascii=s=>new TextEncoder().encode(s);
@@ -37,7 +38,11 @@ test('all GIF and APNG frames are bounded, counted and require coherent terminat
   assert.equal(inspectImageMetadata(animated).frameCount,1);
   assert.throws(()=>inspectImageMetadata(png(4,3,chunk('acTL',concat(be32(2),be32(0))),chunk('fcTL',control))),/フレーム数/);
   assert.throws(()=>inspectImageMetadata(png(4,3,chunk('acTL',concat(be32(1),be32(0))),chunk('fcTL',concat(be32(0),be32(8193),control.slice(8))))),/寸法/);
-  assert.throws(()=>inspectImageMetadata(png(4,3,chunk('iCCP',[1]))),/圧縮metadata/);
+});
+
+test('a GIF of several MiB is not refused for its number of data sub-blocks',()=>{
+  const blocks=new Uint8Array(12000*256).fill(1);for(let i=0;i<blocks.length;i+=256)blocks[i]=255;
+  assert.equal(inspectImageMetadata(concat(ascii('GIF89a'),[4,0,3,0,0,0,0],[0x2c,0,0,0,0,4,0,3,0,0,8],blocks,[0,0x3b])).format,'gif');
 });
 
 test('bounded structural work refuses thousands of inert PNG chunks',()=>{
@@ -88,9 +93,9 @@ test('worker releases resources when actual native dimensions disagree or encode
   const blob=new Blob([png()]);await assert.rejects(renderStaticImage(blob,await inspectImage(blob),{},environment),/寸法/);assert.equal(closed,1);assert.equal(canvases[0].width,1);
 });
 
-test('JPEG EXIF cycles, embedded thumbnails and excessive sampling are rejected before codec',()=>{
+test('JPEG EXIF cycles, out of range thumbnails and excessive sampling are rejected before codec',()=>{
   const cyclic=jpeg();cyclic[34]=8;assert.throws(()=>inspectImageMetadata(cyclic),/循環/);
-  const thumbnail=jpeg();thumbnail[22]=1;thumbnail[23]=2;assert.throws(()=>inspectImageMetadata(thumbnail),/埋め込み/);
+  const thumbnail=jpeg();thumbnail[22]=1;thumbnail[23]=2;assert.throws(()=>inspectImageMetadata(thumbnail),/サムネイル/);
   const sampling=jpeg();const sof=sampling.findIndex((value,i)=>value===255&&sampling[i+1]===192);sampling[sof+11]=0xff;assert.throws(()=>inspectImageMetadata(sampling),/sampling/);
 });
 
@@ -112,4 +117,33 @@ test('JPEG white background and alpha preserving outputs use exact requested enc
   for(const format of ['jpg','png','webp']){events.length=0;const output=await renderStaticImage(blob,metadata,{format},environment);assert.equal(output.blob.type,`image/${format==='jpg'?'jpeg':format}`);assert.equal(events.some(([event])=>event==='fillRect'),format==='jpg');}
   environment.OffscreenCanvas.prototype.convertToBlob=async()=>new Blob(['fallback'],{type:'image/png'});
   await assert.rejects(renderStaticImage(blob,metadata,{format:'webp'},environment),/形式/);
+});
+
+test('JPEG with EXIF thumbnail, MPF segment and trailing bytes is accepted; only the primary image reaches the codec',async()=>{
+  const entry=(tag,value)=>concat([tag&255,tag>>8,4,0,1,0,0,0],le32(value));
+  const tiff=concat(ascii('II'),[42,0],le32(8),[0,0],le32(14),[2,0],entry(0x201,44),entry(0x202,4),le32(0),[255,216,255,217]);
+  const app=(marker,data)=>concat([255,marker,(data.length+2)>>8,(data.length+2)&255],data);
+  const primary=concat([255,216],app(0xe1,concat(ascii('Exif\0\0'),tiff)),app(0xe2,ascii('MPF\0test')),jpeg().slice(jpeg().findIndex((v,i,a)=>v===255&&a[i+1]===192)));
+  const whole=concat(primary,[255,216,255,217,1,2,3]);
+  assert.equal(inspectImageMetadata(primary).decodeRanges,undefined);
+  let decoded;
+  const environment={createImageBitmap:async source=>{decoded=new Uint8Array(await source.arrayBuffer());return{width:4,height:3,close(){}};},OffscreenCanvas:class{
+    getContext(){return{drawImage(){},fillRect(){}};}async convertToBlob({type}){return new Blob(['out'],{type});}}};
+  const blob=new Blob([whole]);await renderStaticImage(blob,await inspectImage(blob),{},environment);
+  assert.deepEqual(decoded,primary);
+});
+
+test('PNG color profiles are accepted within an inflation limit and text chunks never reach the codec',async()=>{
+  const profile=size=>chunk('iCCP',concat(ascii('icc\0\0'),deflateSync(new Uint8Array(size))));
+  const text=chunk('iTXt',ascii('XML:com.adobe.xmp\0\0\0\0\0x'));
+  const blob=new Blob([png(4,3,profile(1000),text,chunk('zTXt',[97,0,0,1]))]);
+  const metadata=await inspectImage(blob);
+  let decoded;
+  const environment={createImageBitmap:async source=>{decoded=new Uint8Array(await source.arrayBuffer());return{width:4,height:3,close(){}};},OffscreenCanvas:class{
+    getContext(){return{drawImage(){}};}async convertToBlob({type}){return new Blob(['out'],{type});}}};
+  await renderStaticImage(blob,metadata,{},environment);
+  assert.deepEqual(decoded,png(4,3,profile(1000)));
+  await assert.rejects(inspectImage(new Blob([png(4,3,profile(5*1024*1024))])),/展開量/);
+  await assert.rejects(inspectImage(new Blob([png(4,3,chunk('iCCP',ascii('icc\0\0broken')))])),/color profile/);
+  assert.throws(()=>inspectImageMetadata(png(4,3,chunk('iCCP',[1]))),/color profile/);
 });

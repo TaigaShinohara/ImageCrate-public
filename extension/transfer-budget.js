@@ -68,13 +68,6 @@ export function reserveTransferAttempt(budget, {attemptId, logicalJobId,
   return next;
 }
 
-export function recordTransferBytes(budget, {attemptId, bytesReceived} = {}) {
-  validate(budget); const attempt = own(budget.attempts, attemptId);
-  if (!attempt || attempt.status !== 'reserved' || !integer(bytesReceived)) fail('保存試行の受信量を確認できません。', 'invalid-attempt');
-  if (bytesReceived <= attempt.bytesReceived) return budget;
-  const next = copy(budget); next.attempts[attemptId] = {...attempt, bytesReceived}; return next;
-}
-
 export function settleTransferAttempt(budget, {attemptId, bytesReceived, outcome = 'complete', outputBytes = 0,
   outputUnknown = outcome === 'unknown'} = {}) {
   validate(budget); const attempt = own(budget.attempts, attemptId);

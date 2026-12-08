@@ -1,5 +1,6 @@
 // Runs an isolated Chrome profile. Test copy grants ONLY the local fixture origin.
 // Real activeTab toolbar invocation and native macOS pickers remain manual QA.
+import {forceUILanguage} from './helpers/japanese-ui.mjs';
 import assert from 'node:assert/strict';
 import {mkdtemp,cp,readFile,writeFile,mkdir,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -7,14 +8,20 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createServer} from 'node:http';
 import {runFormatChecks} from './format-browser.mjs';
+import {reportPageState} from './helpers/page-state.mjs';
 const {chromium}=await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const repo=fileURLToPath(new URL('../',import.meta.url));
 const scratch=await mkdtemp(join(tmpdir(),'media-extension-qa-'));
 const extension=join(scratch,'extension');await cp(join(repo,'extension'),extension,{recursive:true});
+await forceUILanguage(extension);
 const workerPath=join(extension,'background.js');await writeFile(workerPath,(await readFile(workerPath,'utf8'))+'\nglobalThis.__openWorkspace=openWorkspace;globalThis.__workerBoot=crypto.randomUUID();globalThis.__restoreQA=({key,original})=>serial(()=>chrome.storage.session.set({[key]:original}));\n');
 // Fixture replacement must not race the real UI's queued persistence writes.
 const workspacePath=join(extension,'workspace.js');await writeFile(workspacePath,(await readFile(workspacePath,'utf8'))+'\nglobalThis.__flushQAUI=async()=>{clearTimeout(scrollTimer);clearTimeout(measureTimer);await uiWrites.catch(()=>{});clearTimeout(scrollTimer);clearTimeout(measureTimer);};\n');
 const manifest=JSON.parse(await readFile(join(extension,'manifest.json'),'utf8'));
+const messageName=/^__MSG_([A-Za-z0-9_]+)__$/.exec(manifest.name || '');
+const productName=messageName
+  ? JSON.parse(await readFile(join(extension,'_locales',manifest.default_locale,'messages.json'),'utf8'))[messageName[1]].message
+  : manifest.name;
 manifest.host_permissions=['http://127.0.0.1/*'];await writeFile(join(extension,'manifest.json'),JSON.stringify(manifest));
 let clip=Buffer.alloc(0), failedOnce=true, slowDirectoryWrites=false;
 const slowRequests=[],priorityPreviewResponses=[];let holdPriorityPreviews=false;
@@ -94,7 +101,7 @@ try {
   await manager.waitForFunction(()=>document.querySelector('#message').textContent.includes('候補を取得'));
   const downloadFolder=join(scratch,'downloads');await mkdir(downloadFolder);
   const session=await context.newCDPSession(manager);await session.send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:downloadFolder,eventsEnabled:true});
-  if(manifest.name==='ImageCrate') {
+  if(productName==='ImageCrate') {
     assert.ok(await manager.locator('.card').count()>=5,'DOM, background, shadow and frame collection');
     assert.equal(await manager.locator('.image-select:checked').count(),0,'initial selection is empty');
     await manager.waitForFunction(()=>{const image=document.querySelector('.thumb img');return image?.complete&&image.naturalWidth>0&&image.src.startsWith('blob:');});
@@ -121,8 +128,8 @@ try {
       assert.equal(await manager.locator(`#${disclosureId} .disclosure-panel`).isVisible(),false);
     }
     await manager.locator('#filters > summary').click();
-    await manager.locator('#width').fill('100');await manager.locator('#height').fill('100');await manager.locator('#type').selectOption('svg');
-    await manager.locator('#max-width').fill('500');
+    await manager.locator('#width').fill('100');await manager.locator('#width').dispatchEvent('change');await manager.locator('#height').fill('100');await manager.locator('#height').dispatchEvent('change');await manager.locator('#type').selectOption('svg');
+    await manager.locator('#max-width').fill('500');await manager.locator('#max-width').dispatchEvent('change');
     assert.equal(await manager.locator('#width-thumb-min').getAttribute('aria-valuenow'), '100');
     assert.equal(await manager.locator('#width-thumb-max').getAttribute('aria-valuenow'), '500');
     assert.equal(await manager.locator('#reset-width').getAttribute('data-active'), 'true');
@@ -132,8 +139,8 @@ try {
     assert.equal(await manager.locator('#width-thumb-min').getAttribute('aria-valuenow'), '0');
     assert.equal(await manager.locator('#width-thumb-max').getAttribute('aria-valuenow'), '4000');
     assert.equal(await manager.locator('#reset-width').getAttribute('data-active'), 'false');
-    await manager.locator('#width').fill('100');
-    await manager.locator('#max-width').fill('500');
+    await manager.locator('#width').fill('100');await manager.locator('#width').dispatchEvent('change');
+    await manager.locator('#max-width').fill('500');await manager.locator('#max-width').dispatchEvent('change');
     await assertFilterGeometry(manager,'desktop filters');
     await manager.locator('#width-thumb-min').focus();
     await manager.locator('#width-thumb-min').press('ArrowRight');
@@ -161,7 +168,7 @@ try {
     assert.equal(await manager.locator('#height-thumb-max').getAttribute('aria-valuenow'), '4000');
     assert.equal(await manager.locator('#active-filters').isVisible(),false);assert.equal(await manager.locator('#filter-count').isVisible(),false);
     assert.equal(await manager.evaluate(()=>document.activeElement?.id),'query');
-    await manager.locator('#query').fill('no-such-image-for-qa');
+    await manager.locator('#query').fill('no-such-image-for-qa');await manager.locator('#query').dispatchEvent('change');
     assert.ok(await manager.locator('#empty').isVisible());assert.equal(await manager.locator('.card').count(),0);
     await manager.locator('#empty').getByRole('button',{name:'条件をリセット',exact:true}).click();
     assert.ok(await manager.locator('.card').count()>=5);assert.equal(await manager.locator('#query').inputValue(),'');
@@ -178,13 +185,13 @@ try {
     await manager.keyboard.press('Space');
     assert.equal(await manager.locator('.image-select').first().isChecked(),false);
     const boxes=manager.locator('.image-select');await boxes.nth(0).check();await boxes.nth(1).check();
-    await manager.locator('#query').fill('red.svg');assert.match(await manager.locator('#selection').textContent(),/非表示1件/);
+    await manager.locator('#query').fill('red.svg');await manager.locator('#query').dispatchEvent('change');assert.match(await manager.locator('#selection').textContent(),/非表示1件/);
     assert.match(await manager.locator('#selection-hint').textContent(),/非表示の画像も保存/);
     assert.equal(await manager.getByRole('button',{name:'選択2件を保存',exact:true}).count(),1,'save action retains its count and accessible label');
     await manager.locator('#save').click();
     await manager.waitForFunction(()=>document.querySelector('#batch').textContent.includes('2件保存完了'));
     assert.equal(await manager.locator('#selection').textContent(),'選択0件');
-    await manager.locator('#query').fill('');
+    await manager.locator('#query').fill('');await manager.locator('#query').dispatchEvent('change');
     await page.evaluate(origin=>{const image=new Image();image.src=origin+'/added.svg';document.body.append(image);},origin);
     await manager.locator('#scan').click();await manager.waitForFunction(()=>document.querySelector('#count').textContent.includes('全6件'));
     assert.equal(await manager.locator('.image-select:checked').count(),0,'rescan never reselects completed/new images');
@@ -228,7 +235,7 @@ try {
       await manager.waitForFunction(()=>!document.querySelector('#save-settings').open);
     };
     const selectRedImage=async()=>{
-      await manager.locator('#query').fill('');
+      await manager.locator('#query').fill('');await manager.locator('#query').dispatchEvent('change');
       await manager.locator('.card').filter({hasText:'red.svg'}).first().locator('.image-select').check();
     };
     const saveSelectedImage=async()=>{
@@ -504,13 +511,13 @@ try {
   const restartedWorker=context.serviceWorkers().find(w=>w.url().includes(id));
   assert.ok(restartedWorker,'worker is available after page reconnects');
   assert.notEqual(await restartedWorker.evaluate(()=>globalThis.__workerBoot),bootBefore,'service worker actually restarted');
-  if(manifest.name==='VideoHarbor')await manager.locator('#record-tab').click();
+  if(productName==='VideoHarbor')await manager.locator('#record-tab').click();
   if(process.env.QA_SCREENSHOT)await manager.screenshot({path:process.env.QA_SCREENSHOT.replace('.png','-desktop.png'),fullPage:true,animations:'disabled'});
-  if(manifest.name==='ImageCrate') {
+  if(productName==='ImageCrate') {
     // A second representative visual state includes open filters, chips and hidden selections.
     await manager.locator('.image-select').nth(0).check();await manager.locator('.image-select').nth(1).check();
     await manager.locator('#filters > summary').click();
-    await manager.locator('#width').fill('100');await manager.locator('#type').selectOption('svg');await manager.locator('#query').fill('red.svg');
+    await manager.locator('#width').fill('100');await manager.locator('#width').dispatchEvent('change');await manager.locator('#type').selectOption('svg');await manager.locator('#query').fill('red.svg');await manager.locator('#query').dispatchEvent('change');
     await assertFilterGeometry(manager,'selected desktop filters');
     if(process.env.QA_SCREENSHOT)await manager.screenshot({path:process.env.QA_SCREENSHOT.replace('.png','-filters-desktop.png'),fullPage:false,animations:'disabled'});
     await manager.locator('#reset-filters').click();await manager.locator('#clear').click();
@@ -529,7 +536,7 @@ try {
   assert.ok(await manager.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'360px layout does not overflow');
   if(process.env.QA_SCREENSHOT)await manager.screenshot({path:process.env.QA_SCREENSHOT,fullPage:true,animations:'disabled'});
   if(process.env.QA_SCREENSHOT)await manager.screenshot({path:process.env.QA_SCREENSHOT.replace('.png','-viewport.png'),fullPage:false,animations:'disabled'});
-  if(manifest.name==='ImageCrate') {
+  if(productName==='ImageCrate') {
     assert.equal(await manager.locator('.grid').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length),2,'360px keeps two image columns');
     await manager.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight));
     const mobileGeometry=await manager.evaluate(()=>{
@@ -565,14 +572,14 @@ try {
       const stressResults=await manager.evaluate(()=>{
         const input=document.querySelector('#query'),results=[];
         for(const [query,expected] of [['stress-1',100],['stress-2',100],['stress-49',10],['no-stress-match',0],['',500]]) {
-          const start=performance.now();input.value=query;input.dispatchEvent(new Event('input',{bubbles:true}));
+          const start=performance.now();input.value=query;input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));
           results.push({query,expected,count:document.querySelectorAll('.card').length,elapsedMs:Math.round(performance.now()-start),entryAnimation:[...document.querySelectorAll('.card')].some(card=>getComputedStyle(card).animationName!=='none'),queryFocused:document.activeElement===input});
         }
         return results;
       });
       for(const result of stressResults) {
         assert.equal(result.count,result.expected,`500-candidate query ${result.query || '(all)'} returns current results`);
-        assert.equal(result.entryAnimation,false,'filter rebuilds do not replay card entry animations');assert.equal(result.queryFocused,true,'repeated filtering keeps search focus');
+        assert.equal(result.entryAnimation,false,'filter updates do not replay card entry animations');assert.equal(result.queryFocused,true,'repeated filtering keeps search focus');
       }
       console.log(`ImageCrate 500-candidate synchronous filter timings (ms): ${stressResults.map(result=>result.elapsedMs).join(', ')}. These are local measurements, not human usability results.`);
     } finally {
@@ -580,8 +587,41 @@ try {
       await restartedWorker.evaluate(state=>globalThis.__restoreQA(state),stressState);
       await manager.reload();await manager.waitForFunction(()=>document.querySelector('#count').textContent.includes('全7件'));
     }
+    // Three-page onboarding: intended input only, geometry, and workspace handoff.
+    await manager.locator('#help > summary').click();
+    await manager.locator('#open-onboarding').click();
+    await manager.waitForFunction(()=>document.querySelector('#onboarding')?.open===true);
+    const obLayout = await manager.evaluate(() => {
+      const dlg = document.querySelector('#onboarding');
+      return {
+        noOverflow: dlg.scrollWidth <= dlg.clientWidth,
+        visualAboveHeading: document.querySelector('#onboarding-visual').getBoundingClientRect().bottom <= document.querySelector('#onboarding-heading').getBoundingClientRect().top + 1,
+        nextHeight: document.querySelector('#onboarding-next').getBoundingClientRect().height,
+        skipHeight: document.querySelector('#onboarding-skip').getBoundingClientRect().height,
+      };
+    });
+    assert.equal(obLayout.noOverflow, true, 'onboarding has no horizontal overflow');
+    assert.equal(obLayout.visualAboveHeading, true, 'visual hero renders above heading');
+    assert.ok(obLayout.nextHeight >= 44 && obLayout.skipHeight >= 44, 'onboarding buttons meet 44px touch target');
+    assert.equal(await manager.locator('#onboarding-dots .window-dot').count(),3);
+    await manager.locator('#onboarding-visual').click();
+    assert.equal(await manager.locator('#onboarding').getAttribute('data-page-id'),'intro','tapping the page does not advance');
+    await manager.locator('#onboarding-next').click();
+    assert.equal(await manager.locator('#onboarding').getAttribute('data-page-id'),'steps');
+    await manager.locator('#onboarding-next').click();
+    assert.equal(await manager.locator('#onboarding').getAttribute('data-page-id'),'start');
+    await manager.locator('.onboarding-choice-btn[data-choice-id="effort"]').click();
+    assert.equal(await manager.locator('#onboarding').getAttribute('data-page-id'),'start','a choice only selects');
+    await manager.setViewportSize({width:360,height:800});
+    assert.equal(await manager.evaluate(()=>{const d=document.querySelector('#onboarding');return d.scrollWidth<=d.clientWidth;}),true,'onboarding has no horizontal overflow at 360px');
+    await manager.setViewportSize({width:1280,height:900});
+    await manager.locator('#onboarding-next').click();
+    await manager.waitForFunction(()=>document.querySelector('#onboarding')?.open===false);
+    assert.equal(await manager.locator('#exclude-ad-like').isChecked(),false,'the guide leaves the ad filter off');
+    assert.match(await manager.locator('#selection-hint').textContent(),/複数の画像を選ぶと|非表示|選んだ画像/);
   }
   assert.deepEqual(errors,[],'no uncaught page errors');
-  console.log(`${manifest.name} browser smoke PASS (isolated Chrome, local fixture). Native activeTab invocation, tabCapture consent and macOS display/audio remain manual.`);
+  console.log(`${productName} browser smoke PASS (isolated Chrome, local fixture). Native toolbar activeTab invocation and the macOS folder picker remain manual.`);
   if(process.env.QA_KEEP)console.log(`QA files retained locally: ${scratch}`);
-} finally {await context?.close();for(const record of priorityPreviewResponses)record.response.destroy();await new Promise(resolve=>server.close(resolve));if(!process.env.QA_KEEP)await rm(scratch,{recursive:true,force:true});}
+} catch(error) {await reportPageState(context);throw error;
+} finally {await context?.close();for(const record of priorityPreviewResponses)record.response.destroy();await new Promise(resolve=>server.close(resolve));if(!process.env.QA_KEEP)await rm(scratch,{recursive:true,force:true,maxRetries:5});}

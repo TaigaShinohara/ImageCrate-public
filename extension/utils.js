@@ -1,3 +1,5 @@
+import {t, tr, english} from './i18n.js';
+
 export function sanitizePart(value, fallback = 'untitled') {
   const clean = String(value ?? '').normalize('NFKC')
     .replace(/[\x00-\x1f\x7f<>:"/\\|?*\u202a-\u202e\u2066-\u2069]/g, '_')
@@ -14,9 +16,9 @@ export function sanitizePart(value, fallback = 'untitled') {
   safe = safe.replace(/[. ]+$/g, '') || fallback;
   return safe;
 }
-export function saveSettings(input = {}, title = 'ページ') {
+export function saveSettings(input = {}, title = t('ページ')) {
   return {destination: input.destination === 'directory' ? 'directory' : input.destination === 'zip' ? 'zip' : 'downloads',
-    folderName: sanitizePart(String(input.folderName || '').trim() || title, 'ページ'),
+    folderName: sanitizePart(String(input.folderName || '').trim() || title, t('ページ')),
     directoryName: String(input.directoryName || '').slice(0, 512),
     format: ['jpg','png','webp'].includes(input.format) ? input.format : 'original'};
 }
@@ -25,15 +27,15 @@ export function requiresWorkspace(settings = {}) {
 }
 export function formatLabel(format) {
   const labels={jpg:'JPEG (.jpg)',png:'PNG (.png)',webp:'WebP (.webp)'};
-  return Object.hasOwn(labels,format) ? labels[format] : '元の形式';
+  return Object.hasOwn(labels,format) ? labels[format] : t('元の形式');
 }
 export function destinationLabel(settings) {
   if (settings.destination === 'zip') {
-    return `ZIP保存 / ${settings.folderName || 'ImageCrate'}.zip`;
+    return t('ZIP保存 / {name}.zip',{name:settings.folderName || 'ImageCrate'});
   }
   return settings.destination === 'directory'
-    ? `選択した「${settings.directoryName || 'フォルダ'}」 / ${settings.folderName}`
-    : `Chromeのダウンロード先 / ImageCrate / ${settings.folderName}`;
+    ? t('選択した「{directory}」 / {name}',{directory:settings.directoryName || t('フォルダ'),name:settings.folderName})
+    : t('Chromeのダウンロード先 / ImageCrate / {name}',{name:settings.folderName});
 }
 export function permissionOrigins(urls) {
   return [...new Set(urls.flatMap(value => {
@@ -54,7 +56,7 @@ export function allowedURL(value, kind) {
     const u = new URL(value);
     if (u.username || u.password) return false;
     if (u.protocol === 'http:' || u.protocol === 'https:') return !u.hostname.includes('*');
-    return kind === 'images' && /^data:image\/(png|jpe?g|gif|webp|avif|svg\+xml|bmp|x-icon);/i.test(value)
+    return kind === 'images' && /^data:image\/(png|jpe?g|gif|webp|avif|svg\+xml|bmp|x-icon)[;,]/i.test(value)
       && value.length <= 131072;
   } catch { return false; }
 }
@@ -74,10 +76,10 @@ export function isDetectedImageFormat(value) {
 export function fileLabel(url) {
   try {
     const u = new URL(url);
-    if (u.protocol === 'data:') return '埋め込み画像';
-    if (u.protocol === 'blob:') return 'ページ内の動画データ';
+    if (u.protocol === 'data:') return t('埋め込み画像');
+    if (u.protocol === 'blob:') return t('ページ内の動画データ');
     return decodeURIComponent(u.pathname.split('/').pop() || u.hostname).slice(0, 120);
-  } catch { return 'メディア'; }
+  } catch { return t('メディア'); }
 }
 export function downloadName(item, title, index, kind, format = 'original') {
   const ext = kind === 'images' && ['jpg','png','webp'].includes(format) ? format : extensionOf(item.url, kind);
@@ -112,8 +114,8 @@ export function formatBytes(n = 0) {
 }
 export function publicError(error) {
   const name = error?.name || '';
-  if (name === 'NotAllowedError' || name === 'AbortError') return '操作がキャンセルされたか、許可されませんでした。';
-  if (name === 'NotFoundError') return '対象が見つかりません。元のページを開き直してください。';
+  if (name === 'NotAllowedError' || name === 'AbortError') return t('操作がキャンセルされたか、許可されませんでした。');
+  if (name === 'NotFoundError') return t('対象が見つかりません。元のページを開き直してください。');
   // Browser errors may contain signed media URLs. Keep those out of UI reports.
-  return String(error?.message || error || '処理に失敗しました。').replace(/(?:https?|blob|data):\S+/g,'[URL]').slice(0,180);
+  return tr(error?.message || error || '処理に失敗しました。').replace(/(?:https?|blob|data):\S+/g,'[URL]').slice(0,english?400:180);
 }
