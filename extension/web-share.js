@@ -38,10 +38,8 @@ export async function shareOrDownloadZip(blob, filename = 'ImageCrate.zip') {
   if (canShareFiles()) {
     try {
       const file = new File([blob], filename, { type: 'application/zip' });
-      await navigator.share({
-        files: [file],
-        title: filename
-      });
+      // Files only: iOS saves a title as a second item next to the ZIP.
+      await navigator.share({ files: [file] });
       return { ok: true, method: 'share', bytes: blob.size };
     } catch (error) {
       // If the user cancelled/closed the native share sheet, do not trigger fallback download

@@ -125,3 +125,14 @@ test('the package zip contains the extension root and no personal data', async (
   assert.match(result.zipPath, /imagecrate-0\.1\.0\.zip$/);
   assert.ok(result.fileCount > 10);
 });
+
+test('the Safari app is uploadable: opaque iOS icon, current artwork, macOS category and declared languages', () => {
+  const app = '../safari/ImageCrate/Shared (App)/';
+  const icon = pngSize(readFileSync(new URL(`${app}Assets.xcassets/AppIcon.appiconset/universal-icon-1024@1x.png`, import.meta.url)));
+  assert.deepEqual([icon.width, icon.height, icon.colorType], [1024, 1024, 2], 'App Store Connect rejects an iOS icon with alpha');
+  assert.equal(pngSize(readFileSync(new URL(`${app}Resources/Icon.png`, import.meta.url))).width, 288);
+  assert.match(read('../safari/ImageCrate/ImageCrate.xcodeproj/project.xcproj'), /LSApplicationCategoryType/);
+  for (const platform of ['iOS', 'macOS']) {
+    assert.match(read(`../safari/ImageCrate/${platform} (App)/Info.plist`), /<key>CFBundleLocalizations<\/key>[\s\S]*<string>ja<\/string>/);
+  }
+});

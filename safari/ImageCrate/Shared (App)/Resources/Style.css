@@ -74,6 +74,10 @@ body.state-off :is(.state-on, .state-unknown) {
     display: none;
 }
 
+img {
+    border-radius: 22%;
+}
+
 button {
     font-size: 1em;
 }
