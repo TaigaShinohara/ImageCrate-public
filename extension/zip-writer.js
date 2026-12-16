@@ -1,20 +1,43 @@
 // Zero-dependency streaming ZIP file builder using Web standard APIs.
 // Conforms to PKZIP 2.0 specification with UTF-8 filename support.
 
-const CRC_TABLE = new Uint32Array(256);
+// Slice-by-4 CRC-32 lookup tables (4 x 256 entries) for ~3-4x faster hashing.
+const CRC_TABLE_0 = new Uint32Array(256);
+const CRC_TABLE_1 = new Uint32Array(256);
+const CRC_TABLE_2 = new Uint32Array(256);
+const CRC_TABLE_3 = new Uint32Array(256);
 for (let i = 0; i < 256; i++) {
   let c = i;
   for (let k = 0; k < 8; k++) {
     c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
   }
-  CRC_TABLE[i] = c >>> 0;
+  CRC_TABLE_0[i] = c >>> 0;
+}
+for (let i = 0; i < 256; i++) {
+  let c = CRC_TABLE_0[i];
+  c = (c >>> 8) ^ CRC_TABLE_0[c & 0xff];
+  CRC_TABLE_1[i] = c >>> 0;
+  c = (c >>> 8) ^ CRC_TABLE_0[c & 0xff];
+  CRC_TABLE_2[i] = c >>> 0;
+  c = (c >>> 8) ^ CRC_TABLE_0[c & 0xff];
+  CRC_TABLE_3[i] = c >>> 0;
 }
 
 export function crc32(bytes, previous = 0) {
   let crc = (previous ^ -1) >>> 0;
   const len = bytes.length;
-  for (let i = 0; i < len; i++) {
-    crc = (crc >>> 8) ^ CRC_TABLE[(crc ^ bytes[i]) & 0xff];
+  let i = 0;
+  const limit = len - 3;
+  while (i < limit) {
+    crc ^= bytes[i] | (bytes[i + 1] << 8) | (bytes[i + 2] << 16) | (bytes[i + 3] << 24);
+    crc = CRC_TABLE_3[crc & 0xff]
+      ^ CRC_TABLE_2[(crc >>> 8) & 0xff]
+      ^ CRC_TABLE_1[(crc >>> 16) & 0xff]
+      ^ CRC_TABLE_0[crc >>> 24];
+    i += 4;
+  }
+  while (i < len) {
+    crc = (crc >>> 8) ^ CRC_TABLE_0[(crc ^ bytes[i++]) & 0xff];
   }
   return (crc ^ -1) >>> 0;
 }

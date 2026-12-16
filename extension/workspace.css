@@ -157,7 +157,7 @@ button.preview-access-grant:hover:not(:disabled), button.secondary.preview-acces
 button.preview-access-grant .icon, button.secondary.preview-access-grant .icon { width: 17px; height: 17px; stroke: #ffffff !important; color: #ffffff !important; }
 button.preview-access-grant:disabled, button.secondary.preview-access-grant:disabled { opacity: .5; background: #a59dd8 !important; border-color: #a59dd8 !important; cursor: default; transform: none; box-shadow: none; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 16px; }
-.card { position: relative; display: flex; flex-direction: column; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--paper); cursor: pointer; transition: transform 150ms ease, border-color 150ms ease, box-shadow 150ms ease; }
+.card { position: relative; display: flex; flex-direction: column; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--paper); cursor: pointer; contain: layout style; transition: transform 150ms ease, border-color 150ms ease, box-shadow 150ms ease; }
 .card:hover { border-color: #b5adE6; box-shadow: 0 4px 18px rgba(99, 81, 217, 0.08); transform: translateY(-2px); }
 .card:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
 .card:has(input:checked) .card-body { background: #f6f4ff; }

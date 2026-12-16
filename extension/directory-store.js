@@ -9,7 +9,9 @@ function database() {
     opening = new Promise((resolve, reject) => {
       let blocked = false;
       const request = indexedDB.open(DATABASE, 1);
-      request.onupgradeneeded = () => request.result.createObjectStore(STORE);
+      request.onupgradeneeded = () => {
+        if (!request.result.objectStoreNames.contains(STORE)) request.result.createObjectStore(STORE);
+      };
       request.onerror = () => reject(new Error('保存先の設定を読み込めませんでした。もう一度フォルダを選んでください。'));
       request.onblocked = () => {
         blocked = true;
@@ -18,7 +20,9 @@ function database() {
       request.onsuccess = () => {
         const db = request.result;
         if (blocked) { db.close(); return; }
-        db.onversionchange = () => { db.close(); opening = null; };
+        const reset = () => { opening = null; };
+        db.onversionchange = () => { db.close(); reset(); };
+        db.onclose = reset;
         resolve(db);
       };
     }).catch(error => { opening = null; throw error; });
@@ -26,17 +30,33 @@ function database() {
   return opening;
 }
 
+async function openTransaction(mode) {
+  const db = await database();
+  try {
+    return db.transaction(STORE, mode);
+  } catch (error) {
+    if (error?.name === 'InvalidStateError') {
+      opening = null;
+      return (await database()).transaction(STORE, mode);
+    }
+    throw error;
+  }
+}
+
 async function access(key, mode, operation) {
   if (typeof key !== 'string' || !key) throw new Error('保存先の設定キーが不正です。');
-  const db = await database();
+  let transaction;
+  try { transaction = await openTransaction(mode); } catch {
+    throw new Error(mode === 'readonly'
+      ? '保存先の設定を読み込めませんでした。もう一度フォルダを選んでください。'
+      : '保存先の設定を記録できませんでした。もう一度お試しください。');
+  }
   return new Promise((resolve, reject) => {
     let value;
-    let transaction;
     const fail = () => reject(new Error(mode === 'readonly'
       ? '保存先の設定を読み込めませんでした。もう一度フォルダを選んでください。'
       : '保存先の設定を記録できませんでした。もう一度お試しください。'));
     try {
-      transaction = db.transaction(STORE, mode);
       const request = operation(transaction.objectStore(STORE));
       request.onsuccess = () => { value = request.result; };
       transaction.oncomplete = () => resolve(value ?? null);
@@ -82,7 +102,10 @@ export async function putLastDestination({handle = null, destination} = {}, poli
   if (explicit && (typeof policyChange.remember !== 'boolean' || !Number.isSafeInteger(policyChange.expectedRevision) || policyChange.expectedRevision < 0)) {
     throw new Error('次回用の保存先設定が正しくありません。設定を開き直してください。');
   }
-  const db = await database();
+  let transaction;
+  try { transaction = await openTransaction('readwrite'); } catch {
+    throw new Error('次回用の保存先設定を記録できませんでした。もう一度お試しください。');
+  }
   // IndexedDB serializes these readwrite transactions across extension tabs.
   // Read the current policy inside the same transaction as both memo entries;
   // a format-only apply from an old tab can therefore never resurrect OFF.
@@ -90,7 +113,7 @@ export async function putLastDestination({handle = null, destination} = {}, poli
     let result, failure;
     const fail = () => reject(failure || new Error('次回用の保存先設定を記録できませんでした。もう一度お試しください。'));
     try {
-      const transaction = db.transaction(STORE,'readwrite'), store = transaction.objectStore(STORE);
+      const store = transaction.objectStore(STORE);
       transaction.oncomplete = () => resolve(result);
       transaction.onerror = fail; transaction.onabort = fail;
       const request = store.get(REMEMBER_POLICY);
@@ -117,11 +140,13 @@ export async function putLastDestination({handle = null, destination} = {}, poli
 
 export async function pruneDirectories(validKeys) {
   const keep = new Set(validKeys);
-  const db = await database();
+  let transaction;
+  try { transaction = await openTransaction('readwrite'); } catch {
+    throw new Error('使い終わった保存先の設定を整理できませんでした。もう一度お試しください。');
+  }
   return new Promise((resolve, reject) => {
     const fail = () => reject(new Error('使い終わった保存先の設定を整理できませんでした。もう一度お試しください。'));
     try {
-      const transaction = db.transaction(STORE, 'readwrite');
       const store = transaction.objectStore(STORE);
       const request = store.openKeyCursor();
       request.onsuccess = () => {

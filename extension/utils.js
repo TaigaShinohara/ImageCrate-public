@@ -1,5 +1,10 @@
 import {t, tr, english} from './i18n.js';
 
+const textEncoder = new TextEncoder();
+const IMAGE_EXTENSIONS = new Set(['jpg','jpeg','png','gif','webp','avif','svg','bmp','ico']);
+const VIDEO_EXTENSIONS = new Set(['mp4','webm','mov','m4v','ogv','ogg']);
+const DETECTED_IMAGE_FORMATS = new Set(['png','jpeg','gif','webp','bmp','ico','svg']);
+
 export function sanitizePart(value, fallback = 'untitled') {
   const clean = String(value ?? '').normalize('NFKC')
     .replace(/[\x00-\x1f\x7f<>:"/\\|?*\u202a-\u202e\u2066-\u2069]/g, '_')
@@ -9,7 +14,7 @@ export function sanitizePart(value, fallback = 'untitled') {
   const candidate = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(clean) ? `_${clean}` : clean;
   let safe = ''; let bytes = 0; let count = 0;
   for (const character of candidate) {
-    const size = new TextEncoder().encode(character).length;
+    const size = textEncoder.encode(character).length;
     if (bytes + size > 160 || count >= 90) break;
     safe += character; bytes += size; count++;
   }
@@ -65,13 +70,13 @@ export function extensionOf(url, kind) {
   if (d) return ({'svg+xml':'svg', jpeg:'jpg', 'x-icon':'ico'})[d[1]] || d[1];
   try {
     const m = /\.([a-z0-9]{2,5})$/i.exec(new URL(url).pathname);
-    const good = kind === 'images' ? ['jpg','jpeg','png','gif','webp','avif','svg','bmp','ico'] : ['mp4','webm','mov','m4v','ogv','ogg'];
-    if (m && good.includes(m[1].toLowerCase())) return m[1].toLowerCase();
+    const good = kind === 'images' ? IMAGE_EXTENSIONS : VIDEO_EXTENSIONS;
+    if (m && good.has(m[1].toLowerCase())) return m[1].toLowerCase();
   } catch { /* use a neutral suffix for URLs without format information */ }
   return kind === 'images' ? 'img' : 'video';
 }
 export function isDetectedImageFormat(value) {
-  return ['png','jpeg','gif','webp','bmp','ico','svg'].includes(value);
+  return DETECTED_IMAGE_FORMATS.has(value);
 }
 export function fileLabel(url) {
   try {

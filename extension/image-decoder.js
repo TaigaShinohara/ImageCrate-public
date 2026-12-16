@@ -26,7 +26,7 @@ function waitAbort(promise,signal){
 }
 const unique=()=>globalThis.crypto?.randomUUID?.()??`${Date.now()}-${Math.random()}`;
 export function createImageResourceCoordinator({storage=globalThis.chrome?.storage?.session,locks=globalThis.navigator?.locks}={}){
-  const transact=async change=>{
+  const transact=async(change,{write=true}={})=>{
     if(!storage?.get||!storage?.set||!locks?.request)throw new Error('画像の共有リソース管理を利用できません。');
     return locks.request('imagecrate.imageResources.v1',{mode:'exclusive'},async()=>{
       const result=await storage.get(LEDGER_KEY),ledger=result?.[LEDGER_KEY]??{};
@@ -34,7 +34,9 @@ export function createImageResourceCoordinator({storage=globalThis.chrome?.stora
       for(const record of Object.values(ledger)){
         if(!record||typeof record.owner!=='string'||FIELDS.some(key=>!Number.isSafeInteger(record[key]??0)||(record[key]??0)<0))throw new Error('画像リソース記録が不正です。');
       }
-      const value=change(ledger);await storage.set({[LEDGER_KEY]:ledger});return value;
+      const value=change(ledger);
+      if(write)await storage.set({[LEDGER_KEY]:ledger});
+      return value;
     });
   };
   return {
@@ -42,9 +44,21 @@ export function createImageResourceCoordinator({storage=globalThis.chrome?.stora
       if(typeof owner!=='string'||!owner||owner.length>256)throw new Error('画像処理の所有者が不明です。');
       for(const key of Object.keys(amounts))if(!FIELDS.includes(key)||!Number.isSafeInteger(amounts[key])||amounts[key]<0)throw new Error('画像リソース要求が不正です。');
       const id=unique(),scope=workspaceScope(owner);await transact(ledger=>{
-        if(Object.hasOwn(ledger,id)||Object.keys(ledger).length>=2048)throw new Error('画像の処理数が上限に達しました。');
-        for(const key of FIELDS){const global=Object.values(ledger).reduce((n,r)=>n+(r[key]??0),0),own=Object.values(ledger).reduce((n,r)=>n+(workspaceScope(r.owner)===scope?(r[key]??0):0),0),value=amounts[key]??0;
-          if(global+value>IMAGE_RESOURCE_LIMITS[key]||WORKSPACE_LIMITS[key]!=null&&own+value>WORKSPACE_LIMITS[key])throw new Error('画像の共有リソース上限に達しました。ほかの画像を閉じてください。');
+        const records=Object.values(ledger);
+        if(Object.hasOwn(ledger,id)||records.length>=2048)throw new Error('画像の処理数が上限に達しました。');
+        const globalTotals=Object.create(null),ownTotals=Object.create(null);
+        for(const record of records){
+          const sameScope=workspaceScope(record.owner)===scope;
+          for(const key of FIELDS){
+            const amount=record[key]??0;
+            if(!amount)continue;
+            globalTotals[key]=(globalTotals[key]||0)+amount;
+            if(sameScope)ownTotals[key]=(ownTotals[key]||0)+amount;
+          }
+        }
+        for(const key of FIELDS){
+          const value=amounts[key]??0;
+          if((globalTotals[key]||0)+value>IMAGE_RESOURCE_LIMITS[key]||WORKSPACE_LIMITS[key]!=null&&(ownTotals[key]||0)+value>WORKSPACE_LIMITS[key])throw new Error('画像の共有リソース上限に達しました。ほかの画像を閉じてください。');
         }
         ledger[id]={owner,...amounts};
       });
@@ -79,7 +93,7 @@ export function createImageResourceCoordinator({storage=globalThis.chrome?.stora
       return transact(ledger=>{if(!Object.hasOwn(ledger,id)||ledger[id].owner!==owner)return false;delete ledger[id];return true;});
     },
     releaseOwner(owner){return transact(ledger=>{for(const [id,record]of Object.entries(ledger))if(record.owner===owner)delete ledger[id];});},
-    snapshot(){return transact(ledger=>structuredClone(ledger));}
+    snapshot(){return transact(ledger=>structuredClone(ledger),{write:false});}
   };
 }
 let sharedCoordinator;

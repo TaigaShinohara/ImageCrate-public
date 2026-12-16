@@ -24,7 +24,7 @@ export function collect(options = {}) {
     clearTimeout(state.timer);
     state.walkers.length = 0;
     state.active = null; state.pending = null; state.nextElement = null;
-    state.docs.clear(); state.roots.clear(); state.seen.clear(); state.dataUrls.clear(); state.seenBytes = 0;
+    state.docs.clear(); state.roots.clear(); state.seen.clear(); state.seenJson?.clear(); state.dataUrls.clear(); state.seenBytes = 0;
   };
   const clearReplay = () => { clearTimeout(registry.replay?.timer); registry.replay = null; };
   let state = registry.controller;
@@ -61,7 +61,7 @@ export function collect(options = {}) {
     cleanup(state); clearReplay();
     state = { scanId: token(), cursor: null, expiresAt: 0, timer: null,
       walkers: [], active: null, pending: null, nextElement: null, docs: new Set(), roots: new Set(),
-      seen: new Map(), seenBytes: 0, dataUrls: new Set(), dataBytes: 0,
+      seen: new Map(), seenJson: new Map(), seenBytes: 0, dataUrls: new Set(), dataBytes: 0,
       limits: boundedLimits(options.workLimits), work: { chars: 0, attempts: 0, nodes: 0 } };
     const sourceURL = document.URL || document.location?.href || document.baseURI || '';
     state.sourceURL = typeof sourceURL === 'string' && sourceURL.length <= DEFAULT_WORK.urlChars ? sourceURL : '';
@@ -350,9 +350,12 @@ export function collect(options = {}) {
           active.index++;
         } else active.stage = 'background';
       } else if (active.stage === 'background') {
-        let background = '';
-        try { background = active.doc.defaultView.getComputedStyle(active.el).backgroundImage || ''; } catch { /* inaccessible or detached element */ }
-        if (!prepareParser(active, background, 'background', 'background-image')) return null;
+        const tag = String(active.el.tagName).toUpperCase();
+        if (tag !== 'SCRIPT' && tag !== 'STYLE' && tag !== 'META' && tag !== 'LINK' && tag !== 'TITLE' && tag !== 'HEAD' && tag !== 'NOSCRIPT' && tag !== 'TEMPLATE' && tag !== 'BR' && tag !== 'WBR') {
+          let background = '';
+          try { background = active.doc.defaultView.getComputedStyle(active.el).backgroundImage || ''; } catch { /* inaccessible or detached element */ }
+          if (background && background !== 'none' && !prepareParser(active, background, 'background', 'background-image')) return null;
+        }
         active.stage = 'roots';
       } else {
         if (active.el.shadowRoot) pushRoot(active.el.shadowRoot, active.doc);
@@ -368,20 +371,29 @@ export function collect(options = {}) {
     }
     return null;
   };
-  const remember = (url, item) => {
-    const memorySize = value => (JSON.stringify(value).length + value.url.length) * 2;
-    if (state.seen.has(url)) { state.seenBytes -= memorySize(state.seen.get(url)); state.seen.delete(url); }
-    state.seen.set(url, item); state.seenBytes += memorySize(item);
+  const seenJson = state.seenJson ||= new Map();
+  const itemMemorySize = (url, json) => (json.length + url.length) * 2;
+  const remember = (url, item, json) => {
+    const serialized = json ?? JSON.stringify(item);
+    if (state.seen.has(url)) {
+      const prevJson = seenJson.get(url) ?? JSON.stringify(state.seen.get(url));
+      state.seenBytes -= itemMemorySize(url, prevJson);
+      state.seen.delete(url); seenJson.delete(url);
+    }
+    state.seen.set(url, item); seenJson.set(url, serialized); state.seenBytes += itemMemorySize(url, serialized);
     while (state.seen.size > SEEN_LIMIT || state.seenBytes > SEEN_BYTES) {
       const key = state.seen.keys().next().value;
-      state.seenBytes -= memorySize(state.seen.get(key)); state.seen.delete(key);
+      const evictJson = seenJson.get(key) ?? JSON.stringify(state.seen.get(key));
+      state.seenBytes -= itemMemorySize(key, evictJson);
+      state.seen.delete(key); seenJson.delete(key);
     }
   };
+  const sameOccurrence = (a, b) => a.groupId === b.groupId && a.source === b.source && a.attribute === b.attribute
+    && a.descriptor === b.descriptor && a.media === b.media && a.type === b.type;
   const merge = (old, url, meta) => {
     if (!old) return { url, ...meta, occurrences: [meta] };
     const occurrences = old.occurrences.slice();
-    const key = value => JSON.stringify([value.groupId, value.source, value.attribute, value.descriptor, value.media, value.type]);
-    const index = occurrences.findIndex(value => key(value) === key(meta));
+    const index = occurrences.findIndex(value => sameOccurrence(value, meta));
     if (index >= 0) occurrences[index] = meta;
     else if (occurrences.length < 64) occurrences.push(meta);
     else notices.add('同じ画像の由来情報は64件まで保持します。');
@@ -391,7 +403,7 @@ export function collect(options = {}) {
       width: Math.max(old.width || 0, meta.width || 0), height: Math.max(old.height || 0, meta.height || 0),
       dimensionSource: old.dimensionSource === 'source' || meta.dimensionSource === 'source' ? 'source' : 'unknown', occurrences };
   };
-  const items = new Map();
+  const items = new Map(), itemJson = new Map();
   const requestedBytes = Number(options.maxSerializedBytes);
   const maxBytes = Number.isFinite(requestedBytes) && requestedBytes > 0 ? Math.min(1572864, Math.max(1024, requestedBytes)) : 1572864;
   let visited = 0, serializedBytes = 1024 + state.sourceURL.length * 2, capacityLimited = false;
@@ -416,17 +428,20 @@ export function collect(options = {}) {
     if (url.startsWith('data:') && !state.dataUrls.has(url) && state.dataBytes + url.length > DATA_LIMIT) {
       notices.add('埋め込み画像の取得量を制限しました。'); continue;
     }
-    const old = items.get(url) || state.seen.get(url);
+    const prevInItems = items.get(url);
+    const old = prevInItems || state.seen.get(url);
     const item = merge(old, url, meta);
-    if (old && JSON.stringify(old) === JSON.stringify(item)) { remember(url, old); continue; }
+    const nextJson = JSON.stringify(item);
+    const oldJson = old ? (prevInItems ? itemJson.get(url) : seenJson.get(url)) ?? JSON.stringify(old) : null;
+    if (old && oldJson === nextJson) { remember(url, old, oldJson); continue; }
     // At the boundary, already-emitted URLs can still acquire metadata. A new
     // URL is held for the next page instead of being silently discarded.
-    if (items.size >= LIMIT && !items.has(url)) {
+    if (items.size >= LIMIT && !prevInItems) {
       state.pending = candidate;
       notices.add('500候補を取得しました。続きの取得で残りを確認できます。');
       break;
     }
-    const byteDelta = JSON.stringify(item).length * 2 - (items.has(url) ? JSON.stringify(items.get(url)).length * 2 : 0);
+    const byteDelta = nextJson.length * 2 - (prevInItems ? itemJson.get(url).length * 2 : 0);
     if (serializedBytes + byteDelta > maxBytes) {
       state.pending = candidate;
       capacityLimited = true;
@@ -435,7 +450,7 @@ export function collect(options = {}) {
     }
     serializedBytes += byteDelta;
     if (url.startsWith('data:') && !state.dataUrls.has(url)) { state.dataUrls.add(url); state.dataBytes += url.length; }
-    items.set(url, item); remember(url, item);
+    items.set(url, item); itemJson.set(url, nextJson); remember(url, item, nextJson);
   }
   if (scanLimited) notices.add('このスキャン全体の処理量の上限で取得を終了しました。取得済み候補は残っています。');
   else if (workLimited) notices.add('処理量の上限で区切りました。続きの取得で残りを確認できます。');

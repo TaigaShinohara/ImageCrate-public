@@ -128,8 +128,32 @@ function renderFilterState(filters) {
     (replacement || $('active-filters').firstElementChild || $('filters').querySelector('summary')).focus();
   }
 }
+const jobByUrl = new Map();
+function rebuildJobMap() {
+  jobByUrl.clear();
+  if (!state) return;
+  for (const job of state.jobs || []) if (!jobByUrl.has(job.url)) jobByUrl.set(job.url, job);
+  for (const job of state.history || []) if (!jobByUrl.has(job.url)) jobByUrl.set(job.url, job);
+}
+let pollTimer = null;
+function syncPolling(activeJobs) {
+  const needsPoll = activeJobs !== undefined ? activeJobs > 0 : Boolean(state && summarizeJobs(state.jobs).active > 0);
+  if (needsPoll && !pollTimer) {
+    pollTimer = setInterval(async () => {
+      if (pollRunning || loading || requestPending || !state) return;
+      if (!summarizeJobs(state.jobs).active) { syncPolling(0); return; }
+      pollRunning = true;
+      try { applyState(await send('get')); }
+      catch (e) { error(e); }
+      finally { pollRunning = false; }
+    }, 1000);
+  } else if (!needsPoll && pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
 function isBusy() { return loading || requestPending || managedRunning || closingSettings || (state && summarizeJobs(state.jobs).active > 0); }
-function jobFor(url) { return state.jobs.find(job=>job.url===url) || state.history?.find(job=>job.url===url); }
+function jobFor(url) { return jobByUrl.get(url); }
 function jobLabel(job) {
   if (!job) return '';
   if (job.status === 'complete') return `${t('保存完了')}${job.typeKnown===false?` · ${t('形式不明')}`:''}${job.actualFilename?' · '+job.actualFilename.split(/[\\/]/).pop():''}`;
@@ -139,17 +163,21 @@ function jobLabel(job) {
   if(state.batch?.format && state.batch.format !== 'original' && !hasDownloadId(job)) return t('変換・保存中 · {size}',{size:formatBytes(job.bytesReceived)});
   return `${t('保存中 · {size}',{size:formatBytes(job.bytesReceived)})}${job.totalBytes > 0 ? ' / '+formatBytes(job.totalBytes) : ''}`;
 }
-function statusElement(item) { const span = element('span','item-status',jobLabel(jobFor(item.url))); span.dataset.url=item.url;span.dataset.state=jobFor(item.url)?.status || '';  return span; }
+function statusElement(item) { const job=jobFor(item.url);const span = element('span','item-status',jobLabel(job)); span.dataset.url=item.url;span.dataset.state=job?.status || '';  return span; }
 function applyState(next) {
   if(state && (next.revision || 0) < (state.revision || 0)) return;
-  const selectionBefore=[...selected].join('\n');
-  state=next;if(!pendingSelections)selected=new Set(state.selectedURLs || []);
+  const selectionBefore=gallery.mode==='selected'?[...selected].join('\n'):null;
+  state=next;rebuildJobMap();if(!pendingSelections)selected=new Set(state.selectedURLs || []);
   for(const job of state.jobs) if(['complete','interrupted'].includes(job.status) && (!hasDownloadId(job) || job.chromeOutcomeKnown) && !job.outcomeUnknown && convertedURLs.has(job.id)) {
     releaseConverted(job.id);
   }
   updateSummary();
-  for(const el of document.querySelectorAll('.item-status')) {const job=jobFor(el.dataset.url);el.textContent=jobLabel(job);el.dataset.state=job?.status || '';}
-  if(gallery.mode==='selected' && selectionBefore!==[...selected].join('\n')){gallery.render();visible=gallery.visible;}
+  for(const entry of gallery.cards.values()) {
+    const el=entry.status,job=jobFor(el.dataset.url),label=jobLabel(job),status=job?.status || '';
+    if(el.textContent!==label)el.textContent=label;
+    if(el.dataset.state!==status)el.dataset.state=status;
+  }
+  if(selectionBefore!==null && selectionBefore!==[...selected].join('\n')){gallery.render();visible=gallery.visible;}
   gallery.sync();
 }
 function persistUI(patch) {
@@ -174,16 +202,16 @@ const gallery=new Gallery({getState:()=>state,getSelected:()=>selected,previews,
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden)gallery.suspendPreviews();else if(state&&!managedRunning)gallery.resumePreviews();
 });
-window.addEventListener('pagehide',()=>{gallery.suspendPreviews();void previews.dispose().catch(()=>{});});
+window.addEventListener('pagehide',()=>{clearInterval(pollTimer);pollTimer=null;clearTimeout(measureTimer);clearTimeout(scrollTimer);gallery.suspendPreviews();void previews.dispose().catch(()=>{});});
 // activeTab is temporary and does not emit permissions.onRemoved on source
 // navigation. Discard its old output immediately; each new load checks the live
 // source through the worker before relying on that temporary access again.
 const sourceChanged=tabId=>{if(state?.tabId===tabId){previews.invalidate();gallery.refreshPreviews();}};
-chrome.tabs.onUpdated.addListener((tabId,change)=>{if(change.url||change.status==='loading')sourceChanged(tabId);});
-chrome.tabs.onRemoved.addListener(sourceChanged);
+chrome.tabs?.onUpdated?.addListener((tabId,change)=>{if(change.url||change.status==='loading')sourceChanged(tabId);});
+chrome.tabs?.onRemoved?.addListener(sourceChanged);
 function updateSummary() {
   if(!state) return;
-  const batch=summarizeJobs(state.jobs), busy=isBusy();
+  const batch=summarizeJobs(state.jobs), busy=loading || requestPending || managedRunning || closingSettings || batch.active > 0;
   $('scan').disabled=busy;$('next-page').disabled=busy;$('continuation-hint').hidden=!state.scan?.hasMore;
   document.body.dataset.loading=String(loading);
   $('grid').setAttribute('aria-busy',String(loading));
@@ -202,8 +230,11 @@ function updateSummary() {
   gallery.setBusy(busy);
   if(settings) renderDestination();
   if(KIND === 'images') {
-    const visibleURLs=new Set(gallery.visible.map(i=>i.url));
-    const hidden=[...selected].filter(url=>!visibleURLs.has(url)).length;
+    let hidden=0;
+    if(selected.size) {
+      const visibleURLs=new Set(gallery.visible.map(i=>i.url));
+      for(const url of selected) if(!visibleURLs.has(url)) hidden++;
+    }
     $('selection').textContent=`${t('選択{n}件',{n:selected.size})}${hidden ? t(' · 非表示{n}件を含む',{n:hidden}) : ''}`;
     $('footer').dataset.selected=String(selected.size > 0);
     $('selection-hint').textContent=hidden ? t('非表示の画像も保存します') : selected.size ? t('選んだ画像をまとめて保存') : t(onboardingHint || '画像を選んでください');
@@ -214,8 +245,8 @@ function updateSummary() {
     $('save').disabled=!(failedScope?batch.interrupted:selected.size) || busy;
     $('select-visible').disabled=busy || !gallery.visible.length;
     $('clear').disabled=busy || !selected.size;
-    for(const el of document.querySelectorAll('.image-select')) el.disabled=busy;
   } else for(const el of document.querySelectorAll('.direct-save')) el.disabled=busy;
+  syncPolling(batch.active);
 }
 function renderImages() {
   if(!state)return;
@@ -520,6 +551,7 @@ async function runManagedBatch(handle) {
       await settle('interrupted');
       return true;
     };
+    const catalogByUrl = batch.format && batch.format !== 'original' ? new Map(candidateCatalog(state).map(item=>[item.url, item])) : null;
     for(const job of [...state.jobs].filter(j=>j.status === 'queued')) {
       if(controller.signal.aborted) break;
       if(zipArchive&&budgetFull()){zipFull=countRest();break;}
@@ -548,7 +580,7 @@ async function runManagedBatch(handle) {
           await managedState('managed-settle',{batchId,jobId:job.id,bytesReceived:sourceBytes,outcome,outputBytes});
         };
         if(batch.format && batch.format !== 'original') {
-          const item=candidateCatalog(state).find(item=>item.url===job.url);
+          const item=catalogByUrl.get(job.url);
           blob=await convertImage(job.url,batch.format,{...options,maxInputBytes:transfer.maxBytes,maxOutputBytes:transfer.maxOutputBytes,ownerId:resourceOwner,knownWidth:item?.width,knownHeight:item?.height});
           // Conversion has finished receiving its source. Local encoding output
           // and file writing retain their own byte/pixel ownership, not a fetch slot.
@@ -878,7 +910,7 @@ $('open-onboarding')?.addEventListener('click', () => {
 });
 let scrollTimer;window.addEventListener('scroll',()=>{if(!state)return;clearTimeout(scrollTimer);scrollTimer=setTimeout(()=>persistUI(gallery.viewPatch()).catch(error),200);},{passive:true});
 try {
-  state=await send('hello');selected=new Set(state.selectedURLs || []);$('source-title').textContent=state.title;$('source-title').title=state.title;
+  state=await send('hello');rebuildJobMap();selected=new Set(state.selectedURLs || []);$('source-title').textContent=state.title;$('source-title').title=state.title;
   let remembered;
   try {
     await send('prune-directories');
@@ -919,5 +951,5 @@ try {
   if(!state.scanned)await scan();else{$('message').textContent=t('前回の取得結果を表示');applyState(await send('get'));}
   if(shouldAutoShowOnboarding())onboarding?.open(false);
   requestAnimationFrame(()=>window.scrollTo(0,state.ui?.scrollY || 0));
-  setInterval(async()=>{if(pollRunning||loading||requestPending||!state)return;pollRunning=true;try{if(summarizeJobs(state.jobs).active)applyState(await send('get'));}catch(e){error(e);}finally{pollRunning=false;}},1000);
+  syncPolling();
 } catch(e){error(e);$('message').textContent=t('元ページで拡張アイコンを押し直してください。');$('scan').disabled=true;}

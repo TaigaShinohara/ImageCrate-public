@@ -65,7 +65,7 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
 }={}){
   let generation=0,permissionRevision=0,disposed=false,active=0,checking=0,totalBytes=0,cacheEncoded=0,cacheDisplay=0;
   const hosts=new Map(),sourceBlocked=new Set(),unavailable=new Map(),requestingHosts=new Set(),epochs=new Map(),queue=[],running=new Set(),cache=new Map(),failures=new Map(),pending=new Map(),lingeringResources=new Set();
-  const hasUnavailable=host=>[...unavailable.values()].includes(host);
+  const hasUnavailable=host=>{for(const value of unavailable.values())if(value===host)return true;return false;};
   const trackHost=host=>{if(!hosts.has(host.key)&&hosts.size>=128)throw new Error('プレビュー配信元の数が上限に達しました。');hosts.set(host.key,host);};
   const hasAccess=async(url,host)=>{
     if(host.isEmbedded)return true;

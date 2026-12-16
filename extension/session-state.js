@@ -44,7 +44,11 @@ export function sessionDefaults(input) {
       // An old completed job has already been shown. It cannot deselect a later deliberate selection.
       completionApplied:job.completionApplied ?? job.status === 'complete'}))};
   if (state.ui.saveScope === 'failed' && (state.ui.failedBatchId !== state.batch?.id || !state.jobs.some(job=>job.status === 'interrupted'))) { state.ui.saveScope='selection'; state.ui.failedBatchId=null; }
-  state.selectedItems = state.selectedItems.filter(item=>state.selectedURLs.includes(item.url) && !state.items.some(current=>current.url === item.url));
+  if (state.selectedItems.length) {
+    const selectedSet = new Set(state.selectedURLs);
+    const itemUrls = new Set(state.items.map(current=>current.url));
+    state.selectedItems = state.selectedItems.filter(item=>selectedSet.has(item.url) && !itemUrls.has(item.url));
+  }
   return state;
 }
 export function selectableItems(state) {
@@ -60,7 +64,8 @@ export function applyUIPatch(state, patch = {}, baseRevision) {
     const records = new Map(selectableItems(next).map(item=>[item.url,item]));
     if (selected.some(url=>!records.has(url))) throw new Error('選択した画像が見つかりません。最新の候補を確認してください。');
     next.selectedURLs = selected;
-    next.selectedItems = selected.filter(url=>!next.items.some(item=>item.url === url)).map(url=>records.get(url));
+    const itemUrls = new Set(next.items.map(item=>item.url));
+    next.selectedItems = selected.filter(url=>!itemUrls.has(url)).map(url=>records.get(url));
     next.selectionRevision = next.revision + 1;
   }
   const ui = {...next.ui};

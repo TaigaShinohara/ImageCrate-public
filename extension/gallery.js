@@ -50,45 +50,41 @@ export function candidateCatalog(state) {
 }
 export function candidateMatches(item,filters,sourceURL='') {
   const known=item.dimensionSource==='decoded' || item.dimensionSource==='measured';
+  if (known && (
+    (filters.width && item.width<filters.width)
+    || (filters.maxWidth && item.width>filters.maxWidth)
+    || (filters.height && item.height<filters.height)
+    || (filters.maxHeight && item.height>filters.maxHeight)
+  )) return false;
+  if (!matchesImage(item,{...filters,width:0,maxWidth:0,height:0,maxHeight:0})) return false;
+  if (!filters.excludeAdLike) return true;
+
+  if (isAdBeaconOrTracker(item.url)) return false;
   const format=isDetectedImageFormat(item.detectedFormat)?item.detectedFormat:extensionOf(item.url,'images').toLowerCase();
   const dimensionsValid=Number.isFinite(item.width)&&Number.isFinite(item.height)&&item.width>0&&item.height>0;
-  const short=dimensionsValid?Math.min(item.width,item.height):0;
-  const long=dimensionsValid?Math.max(item.width,item.height):0;
-  const ratio=dimensionsValid?long/short:0;
-
-  let adLike = isAdBeaconOrTracker(item.url);
-  if (!adLike && dimensionsValid) {
-    if (item.width <= 2 && item.height <= 2) adLike = true;
-    else {
-      const isStandardAdSize = (
-        (item.width === 728 && item.height === 90) || (item.width === 90 && item.height === 728) ||
-        (item.width === 468 && item.height === 60) || (item.width === 60 && item.height === 468) ||
-        (item.width === 320 && item.height === 50) || (item.width === 50 && item.height === 320) ||
-        (item.width === 300 && item.height === 250) || (item.width === 250 && item.height === 300) ||
-        (item.width === 160 && item.height === 600) || (item.width === 600 && item.height === 160)
-      );
-      if (isStandardAdSize) adLike = true;
-      else {
-        // コンテンツ画像の保護:
-        // 縦スクロール漫画（Webtoon: 縦長かつ十分な幅・高さ）や超高解像度パノラマはバナーとみなさない
-        const isProtectedContent = (
-          (item.height > item.width && item.width >= 400 && item.height >= 1200) ||
-          (short >= 500 && item.width * item.height >= 800_000)
-        );
-        if (!isProtectedContent) {
-          if (format === 'gif' || short < 200 || ratio >= 3) adLike = true;
-        }
-      }
-    }
-  } else if (!adLike && format === 'gif') {
-    adLike = true;
+  if (dimensionsValid) {
+    if (item.width <= 2 && item.height <= 2) return false;
+    const isStandardAdSize = (
+      (item.width === 728 && item.height === 90) || (item.width === 90 && item.height === 728) ||
+      (item.width === 468 && item.height === 60) || (item.width === 60 && item.height === 468) ||
+      (item.width === 320 && item.height === 50) || (item.width === 50 && item.height === 320) ||
+      (item.width === 300 && item.height === 250) || (item.width === 250 && item.height === 300) ||
+      (item.width === 160 && item.height === 600) || (item.width === 600 && item.height === 160)
+    );
+    if (isStandardAdSize) return false;
+    const short=Math.min(item.width,item.height);
+    const long=Math.max(item.width,item.height);
+    // コンテンツ画像の保護:
+    // 縦スクロール漫画（Webtoon: 縦長かつ十分な幅・高さ）や超高解像度パノラマはバナーとみなさない
+    const isProtectedContent = (
+      (item.height > item.width && item.width >= 400 && item.height >= 1200) ||
+      (short >= 500 && item.width * item.height >= 800_000)
+    );
+    if (!isProtectedContent && (format === 'gif' || short < 200 || long / short >= 3)) return false;
+  } else if (format === 'gif') {
+    return false;
   }
-
-  return (!filters.excludeAdLike || !adLike) && matchesImage(item,{...filters,width:0,maxWidth:0,height:0,maxHeight:0}) && (!known ||
-    ((!filters.width || item.width>=filters.width)
-      && (!filters.maxWidth || item.width<=filters.maxWidth)
-      && (!filters.height || item.height>=filters.height)
-      && (!filters.maxHeight || item.height<=filters.maxHeight)));
+  return true;
 }
 export function representativeCandidates(items) {
   const groups=new Map();
@@ -103,10 +99,10 @@ export class Gallery {
   constructor({getState,getSelected,onSelect,onView,onMeasure,onRender,onError,status,previews}) {
     Object.assign(this,{getState,getSelected,onSelect,onView,onMeasure,onRender,onError,status,previews});
     this.visible=[];this.measured=new Map();this.mode='all';this.lastURL='';this.viewerURLs=[];this.viewerIndex=0;
-    this.previewBindings=new Set();this.previewSequence=0;this.cards=new Map();
+    this.previewBindings=new Set();this.bindingsByContainer=new WeakMap();this.previewSequence=0;this.cards=new Map();
     this.permissionURLs=new Map();this.permissionRows=new Map();this.permissionRequests=new Set();this.permissionMessages=new Map();
     this.previewObserver=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
-      for(const entry of entries){const binding=[...this.previewBindings].find(value=>value.container===entry.target);if(!binding)continue;
+      for(const entry of entries){const binding=this.bindingsByContainer.get(entry.target);if(!binding||!this.previewBindings.has(binding))continue;
         binding.visible=entry.isIntersecting;if(binding.visible)this.loadPreview(binding);else if(!this.previewsPaused||!binding.handle)this.cancelPreview(binding);
       }
     },{rootMargin:'160px'}):null;
@@ -166,13 +162,21 @@ export class Gallery {
   measureSource(url,width,height,detectedFormat) {
     if(!Number.isFinite(width)||!Number.isFinite(height)||width<=0||height<=0)return;
     const previous=this.measured.get(url),format=isDetectedImageFormat(detectedFormat)?detectedFormat:previous?.detectedFormat;
+    if(previous&&previous.width===width&&previous.height===height&&previous.detectedFormat===format)return;
     const value={width,height,...(format?{detectedFormat:format}:{})};
-    if(JSON.stringify(this.measured.get(url))===JSON.stringify(value))return;
     this.measured.set(url,value);this.onMeasure({url,...value});
-    for(const meta of document.querySelectorAll('[data-dimensions]'))if(meta.dataset.dimensions===url)meta.textContent=`${value.width} × ${value.height}`;
+    const dimsText=`${value.width} × ${value.height}`;
+    if(this.cards){
+      const entry=this.cards.get(url);
+      if(entry&&entry.dims.textContent!==dimsText)entry.dims.textContent=dimsText;
+    } else {
+      for(const meta of document.querySelectorAll('[data-dimensions]'))if(meta.dataset.dimensions===url)meta.textContent=dimsText;
+    }
     if(Number($('width').value)||Number($('max-width')?.value)||Number($('height').value)||Number($('max-height')?.value)||$('exclude-ad-like').checked)$('measure-refresh').hidden=false;
-    const item=this.item(url);
-    if(this.viewerURL===url&&item)$('preview-meta').textContent=this.description(this.effective(item));
+    if(this.viewerURL===url){
+      const item=this.item(url);
+      if(item)$('preview-meta').textContent=this.description(this.effective(item));
+    }
   }
   cancelPreview(binding){
     binding.generation++;binding.controller?.abort();binding.controller=null;binding.pending=false;
@@ -264,7 +268,7 @@ export class Gallery {
     for(const binding of [...this.previewBindings])if(!kind || binding.kind===kind)this.dropPreview(binding);
   }
   dropPreview(binding){
-    this.cancelPreview(binding);this.previewObserver?.unobserve(binding.container);this.previewBindings.delete(binding);
+    this.cancelPreview(binding);this.previewObserver?.unobserve(binding.container);this.bindingsByContainer?.delete(binding.container);this.previewBindings.delete(binding);
   }
   refreshPreviews(){
     for(const binding of this.previewBindings){this.cancelPreview(binding);if(binding.visible)this.loadPreview(binding);}
@@ -283,7 +287,7 @@ export class Gallery {
   bindPreview(item,container,kind,button,details){
     let host;try{host=previewHost(item.url);}catch{}
     const binding={item,container,kind,button,details,host,visible:kind==='viewer'||!this.previewObserver,generation:0,pending:false,requesting:false,needsPermission:false,handle:null,controller:null};
-    this.previewBindings.add(binding);container.replaceChildren(node('span','preview-error',this.waitingText(host)));
+    this.previewBindings.add(binding);this.bindingsByContainer?.set(container,binding);container.replaceChildren(node('span','preview-error',this.waitingText(host)));
     if(button){
       button.replaceChildren(node('span','',host?t('再試行'):t('プレビュー非対応')));
       button.setAttribute('aria-label',host?t('{host} のプレビューを再試行',{host:host.label}):t('この画像はプレビューできません'));
@@ -351,14 +355,25 @@ export class Gallery {
   }
   sync() {
     const selected=this.getSelected();
-    for(const input of document.querySelectorAll('.image-select'))input.checked=selected.has(input.dataset.url);
+    if(this.cards){
+      for(const entry of this.cards.values()){
+        const checked=selected.has(entry.input.dataset.url);
+        if(entry.input.checked!==checked)entry.input.checked=checked;
+      }
+    } else {
+      for(const input of document.querySelectorAll('.image-select'))input.checked=selected.has(input.dataset.url);
+    }
     if(this.viewerURL)$('preview-select').checked=selected.has(this.viewerURL);
     $('view-selected').textContent=t('選択済み {n}',{n:selected.size});
     this.setBusy(this.busy);
   }
   setBusy(busy=false) {
     this.busy=busy;
-    for(const input of document.querySelectorAll('.image-select'))input.disabled=busy;
+    if(this.cards){
+      for(const entry of this.cards.values())if(entry.input.disabled!==busy)entry.input.disabled=busy;
+    } else {
+      for(const input of document.querySelectorAll('.image-select'))input.disabled=busy;
+    }
     $('preview-select').disabled=busy;this.updatePermissionSummary();
   }
   focusSave() {($('save').disabled?$('save-heading'):$('save')).focus();}
@@ -401,31 +416,39 @@ export class Gallery {
     const binding=this.bindPreview(item,imageLabel,'thumbnail',permission,details);
     return {card,label,imageLabel,input,meta,dims,status,binding};
   }
-  updateCard(entry,item,index,selected,state) {
+  updateCard(entry,item,index,selected,jobByUrl) {
     const {label,imageLabel,input,meta,dims,status}=entry;
-    input.checked=selected.has(item.url);
-    input.id=`image-select-${index}`;label.htmlFor=input.id;imageLabel.htmlFor=input.id;
-    const nameText=(item.alt || '').trim() || fileLabel(item.url);
-    input.setAttribute('aria-label',t('{n}. {name}を選択',{n:index+1,name:nameText}));
-    input.setAttribute('aria-describedby',`image-meta-${index} image-status-${index}`);
-    meta.id=`image-meta-${index}`;status.id=`image-status-${index}`;
-    dims.textContent=this.dimensions(item);
-    status.textContent=this.status(item.url);
-    status.dataset.state=(state.jobs.find(j=>j.url===item.url)||state.history?.find(j=>j.url===item.url))?.status || '';
+    const checked=selected.has(item.url);
+    if(input.checked!==checked)input.checked=checked;
+    const selectId=`image-select-${index}`;
+    if(input.id!==selectId){
+      input.id=selectId;label.htmlFor=selectId;imageLabel.htmlFor=selectId;
+      const nameText=(item.alt || '').trim() || fileLabel(item.url);
+      input.setAttribute('aria-label',t('{n}. {name}を選択',{n:index+1,name:nameText}));
+      input.setAttribute('aria-describedby',`image-meta-${index} image-status-${index}`);
+      meta.id=`image-meta-${index}`;status.id=`image-status-${index}`;
+    }
+    const dimsText=this.dimensions(item);
+    if(dims.textContent!==dimsText)dims.textContent=dimsText;
+    const statusText=this.status(item.url);
+    if(status.textContent!==statusText)status.textContent=statusText;
+    const jobStatus=jobByUrl.get(item.url)?.status || '';
+    if(status.dataset.state!==jobStatus)status.dataset.state=jobStatus;
   }
   render({fresh=false}={}) {
     if(fresh){this.clearPreviews('thumbnail');this.cards.clear();}
     const state=this.getState(),selected=this.getSelected(),active=document.activeElement;
     const oldCard=active?.closest('#grid .card'),oldURL=oldCard?.dataset.url,oldRole=active?.dataset.galleryRole;
-    const oldIndex=this.visible.findIndex(item=>item.url===oldURL);
+    const oldIndex=oldURL?this.visible.findIndex(item=>item.url===oldURL):-1;
     const filters={query:$('query').value,width:Number($('width').value)||0,maxWidth:Number($('max-width')?.value)||0,height:Number($('height').value)||0,maxHeight:Number($('max-height')?.value)||0,type:$('type').value,excludeAdLike:$('exclude-ad-like').checked};
     const all=candidateCatalog(state).map(i=>this.effective(i));
     const retained=new Set(all.map(item=>item.url));
     if(this.viewerURL&&!retained.has(this.viewerURL)){$('image-preview').close();this.clearPreviews('viewer');this.viewerURL=null;}
     for(const url of this.measured.keys())if(!retained.has(url))this.measured.delete(url);
     const page=(state.items || []).map(i=>this.effective(i));
+    const addedSet=this.mode==='added'?new Set(state.scan?.addedURLs||[]):null;
     const candidates=this.mode==='selected'?all.filter(i=>selected.has(i.url)):
-      page.filter(i=>candidateMatches(i,filters,state?.url) && (this.mode!=='added'||(state.scan?.addedURLs||[]).includes(i.url)));
+      page.filter(i=>(!addedSet||addedSet.has(i.url)) && candidateMatches(i,filters,state?.url));
     this.visible=this.mode==='selected'?candidates:representativeCandidates(candidates);
     $('count').textContent=this.mode==='selected'?t('表示{shown} / 選択{total}件',{shown:this.visible.length,total:selected.size}):t('表示{shown} / 全{total}件',{shown:this.visible.length,total:page.length});
     $('view-all').setAttribute('aria-pressed',String(this.mode==='all'));
@@ -434,21 +457,24 @@ export class Gallery {
     $('view-added').hidden=!(state.scan?.addedURLs?.length && state.scan.addedURLs.length < (state.items?.length || 0));
     $('next-page').hidden=!state.scan?.hasMore;
     $('measure-refresh').hidden=true;
-    const unknown=candidates.filter(i=>!['decoded','measured'].includes(i.dimensionSource)).length;
+    const unknown=candidates.filter(i=>i.dimensionSource!=='decoded'&&i.dimensionSource!=='measured').length;
     $('dimension-note').hidden=!(unknown&&(filters.width||filters.maxWidth||filters.height||filters.maxHeight||filters.excludeAdLike));
     $('dimension-note').textContent=t(filters.excludeAdLike?'実寸法未確認{count}件を含みます。元ページの寸法で概算し、不明な候補は残します。プレビュー後に確認した情報で条件を更新できます。':'寸法未確認{count}件を含みます。画像を表示すると寸法を確認します。',{count:unknown});
     $('search-tools').hidden=this.mode==='selected';$('active-filters').hidden=this.mode==='selected'||!$('active-filters').children.length;
     const variantCounts=new Map();
     for(const item of all)if(item.groupId)variantCounts.set(item.groupId,(variantCounts.get(item.groupId)||0)+1);
+    const jobByUrl=new Map();
+    for(const job of state.jobs || [])if(!jobByUrl.has(job.url))jobByUrl.set(job.url,job);
+    for(const job of state.history || [])if(!jobByUrl.has(job.url))jobByUrl.set(job.url,job);
     // Cards that stay on screen keep their nodes and loaded previews, so a
     // filter change costs only the cards it adds or removes.
     const kept=new Map();
     const cards=this.visible.map((item,index)=>{
-      const variants=variantCounts.get(item.groupId)||0,signature=JSON.stringify([item.alt||'',variants]);
+      const variants=variantCounts.get(item.groupId)||0,signature=`${item.alt||''}\0${variants}`;
       let entry=this.cards.get(item.url);
       if(entry&&(entry.signature!==signature||!this.previewBindings.has(entry.binding)))entry=null;
       if(!entry)entry={...this.buildCard(item,variants),signature};
-      this.updateCard(entry,item,index,selected,state);
+      this.updateCard(entry,item,index,selected,jobByUrl);
       kept.set(item.url,entry);
       return entry;
     });

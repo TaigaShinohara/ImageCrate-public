@@ -118,7 +118,8 @@ const save = async (state, extra = {}) => {
     candidate.history=historyEntries(candidate,[...latest.values()]);
   }
   candidate.revision++;
-  await assertSessionBudget(candidate,await all());
+  const sessions=await all();
+  await assertSessionBudget(candidate,sessions);
   try { await chrome.storage.session.set({[PREFIX + candidate.id]:candidate,...extra}); }
   catch (error) {
     if (/quota|QUOTA_BYTES|storage.*limit/i.test(String(error?.message || error))) throw new Error('作業情報の容量上限に達しました。選択を減らすか、使い終わった作業タブを閉じてからもう一度操作してください。');
@@ -132,16 +133,16 @@ const save = async (state, extra = {}) => {
     const current=state.jobs.find(job=>job.id === id);
     if (!current || ['complete','interrupted'].includes(current.status)) forgetSubmission(id);
   }
-  await syncRecoveryAlarm().catch(()=>{});
+  await syncRecoveryAlarm(sessions.filter(other=>other.id !== candidate.id).concat(candidate)).catch(()=>{});
   scheduleImageCleanup(state);
 };
 const load = async id => { const state=(await chrome.storage.session.get(PREFIX + id))[PREFIX + id]; return state ? normalizeManagedChromeOwnership(sessionDefaults(state)) : undefined; };
 const all = async () => Object.entries(await chrome.storage.session.get(null)).filter(([k]) => k.startsWith(PREFIX)).map(([,v])=>normalizeManagedChromeOwnership(sessionDefaults(v)));
 const hasPendingSubmission = state => state.jobs.some(job=>['queued','in_progress'].includes(job.status)
   && (job.submission && !hasDownloadId(job) || job.cancelRequested || !managed(state)&&hasDownloadId(job)));
-async function syncRecoveryAlarm() {
+async function syncRecoveryAlarm(sessions) {
   if (!chrome.alarms?.create) return;
-  const pending=(await all()).some(state=>hasPendingSubmission(state)||recoverableImageCleanup(state));
+  const pending=(sessions || await all()).some(state=>hasPendingSubmission(state)||recoverableImageCleanup(state));
   if (pending) {
     // Repeated UI messages must not postpone a closed workspace's wake-up.
     const current=await chrome.alarms.get(RECOVERY_ALARM);
@@ -305,7 +306,8 @@ async function finishScan(sessionId, request, results) {
     if (drop) result.notices=[...(result.notices || []),`保持できる上限のため、古い候補${drop}件を一覧から外しました。選択した画像は保持しています。`];
   } else if (!((result.workLimited || result.scanLimited) && !incoming.length)) state.items = incoming.slice(0,500);
   for (const item of incoming) records.set(item.url,item);
-  state.selectedItems = state.selectedURLs.filter(url=>!state.items.some(item=>item.url === url)).map(url=>records.get(url)).filter(Boolean);
+  const currentItemUrls = new Set(state.items.map(item=>item.url));
+  state.selectedItems = state.selectedURLs.filter(url=>!currentItemUrls.has(url)).map(url=>records.get(url)).filter(Boolean);
   state.notices = result.notices || [];
   state.scan = {cursor:result.cursor || null,retryCursor:result.retryCursor || null,hasMore:Boolean(result.hasMore),scanId:result.scanId || null,
     workLimited:Boolean(result.workLimited),scanLimited:Boolean(result.scanLimited),
@@ -875,12 +877,30 @@ chrome.runtime.onMessage.addListener((message,sender,respond) => {
       }
       case 'ui': { const updated=applyUIPatch(state,message.patch,message.baseRevision); await save(updated); return updated; }
       case 'dimensions': {
+        const itemsByUrl = new Map();
+        for (const list of [state.items, state.selectedItems]) {
+          for (const item of list) {
+            let bucket = itemsByUrl.get(item.url);
+            if (!bucket) { bucket = []; itemsByUrl.set(item.url, bucket); }
+            bucket.push(item);
+          }
+        }
+        let changed = false;
         for (const update of (message.updates || []).slice(0,500)) {
           if (!Number.isFinite(update.width) || !Number.isFinite(update.height) || update.width <= 0 || update.height <= 0 || update.width > 100000 || update.height > 100000) continue;
-          for (const item of [...state.items,...state.selectedItems]) if (item.url === update.url) Object.assign(item,{width:update.width,height:update.height,dimensionSource:'decoded',
-            ...(isDetectedImageFormat(update.detectedFormat)?{detectedFormat:update.detectedFormat}:{})});
+          const matched = itemsByUrl.get(update.url);
+          if (!matched) continue;
+          const detectedFormat = isDetectedImageFormat(update.detectedFormat) ? update.detectedFormat : null;
+          for (const item of matched) {
+            if (item.width !== update.width || item.height !== update.height || item.dimensionSource !== 'decoded' || (detectedFormat && item.detectedFormat !== detectedFormat)) {
+              item.width = update.width; item.height = update.height; item.dimensionSource = 'decoded';
+              if (detectedFormat) item.detectedFormat = detectedFormat;
+              changed = true;
+            }
+          }
         }
-        await save(state); return state;
+        if (changed) await save(state);
+        return state;
       }
       case 'source': { const tab = await liveTab(state.tabId); if(!tab) throw new Error('元ページは閉じられています。'); await chrome.tabs.update(state.tabId,{active:true}); return {}; }
       case 'save': {
@@ -929,8 +949,9 @@ chrome.runtime.onMessage.addListener((message,sender,respond) => {
       case 'directory-update':
       case 'managed-update': {
         requireOwner(state,message);
+        const jobById = new Map(state.jobs.map(job=>[job.id, job]));
         for (const update of (message.updates || []).slice(0,500)) {
-          const job = state.jobs.find(job=>job.id === update.id);
+          const job = jobById.get(update.id);
           if (!job || !['queued','in_progress'].includes(job.status) || !['in_progress','complete','interrupted'].includes(update.status)) continue;
           if (hasDownloadId(job)) { await refreshJob(job,state); continue; }
           // Converted Chrome downloads are saved only after Chrome confirms
@@ -1041,16 +1062,18 @@ chrome.runtime.onMessage.addListener((message,sender,respond) => {
 // Chrome may deliver the alarm later (at least one minute on Chrome 116).
 async function reconcilePendingStates(downloadId, includeKnown = false) {
   for (const state of await all()) {
-    if (!hasPendingSubmission(state) && !hasImageCleanup(state) && !(includeKnown && state.jobs.some(job=>job.downloadId === downloadId))) continue;
-    if (!state.closed) {
-      const owner=await liveTab(state.workspaceTabId);
-      if (!await ownsWorkspaceTab(state,owner)) { await closeWorkspace(state); continue; }
-    }
-    await pump(state);
-    scheduleImageCleanup(state);
-    if (state.closed && !active(state)&&!hasImageCleanup(state)) await chrome.storage.session.remove(PREFIX + state.id);
+    try {
+      if (!hasPendingSubmission(state) && !hasImageCleanup(state) && !(includeKnown && state.jobs.some(job=>job.downloadId === downloadId))) continue;
+      if (!state.closed) {
+        const owner=await liveTab(state.workspaceTabId);
+        if (!await ownsWorkspaceTab(state,owner)) { await closeWorkspace(state); continue; }
+      }
+      await pump(state);
+      scheduleImageCleanup(state);
+      if (state.closed && !active(state)&&!hasImageCleanup(state)) await chrome.storage.session.remove(PREFIX + state.id);
+    } catch {}
   }
-  await syncRecoveryAlarm();
+  await syncRecoveryAlarm().catch(()=>{});
 }
 chrome.downloads?.onChanged?.addListener(delta => {
   serial(()=>reconcilePendingStates(delta.id,true)).catch(()=>{});
@@ -1076,15 +1099,18 @@ chrome.alarms?.onAlarm.addListener(alarm=>{
 chrome.tabs.onRemoved.addListener(tabId => {
   serial(async()=> {
     const flights=await sourceFlights();
-    for(const [id,flight] of Object.entries(flights)) if(flight.tabId===tabId)delete flights[id];
-    await chrome.storage.session.set({[SOURCE_FLIGHTS_KEY]:flights});
+    let flightsChanged=false;
+    for(const [id,flight] of Object.entries(flights)) if(flight.tabId===tabId){delete flights[id];flightsChanged=true;}
+    if(flightsChanged) await chrome.storage.session.set({[SOURCE_FLIGHTS_KEY]:flights});
     for(const [key,flight] of scanFlights)if(flight.request.tabId===tabId)scanFlights.delete(key);
     for(const state of await all()) {
-      if(state.workspaceTabId === tabId) await closeWorkspace(state,true);
-      else if (state.tabId === tabId) {
-        disposeScan(state);state.sourceEpoch=(state.sourceEpoch || 0)+1;delete state.sourceDocumentId;delete state.scanRequest;
-        state.scan={cursor:null,hasMore:false,invalidated:true};await save(state);
-      }
+      try {
+        if(state.workspaceTabId === tabId) await closeWorkspace(state,true);
+        else if (state.tabId === tabId) {
+          disposeScan(state);state.sourceEpoch=(state.sourceEpoch || 0)+1;delete state.sourceDocumentId;delete state.scanRequest;
+          state.scan={cursor:null,hasMore:false,invalidated:true};await save(state);
+        }
+      } catch {}
     }
   }).catch(()=>{});
 });
@@ -1093,13 +1119,15 @@ chrome.tabs.onUpdated?.addListener((tabId,changeInfo,tab)=>{
   if (!changeInfo.url && changeInfo.status !== 'loading') return;
   serial(async()=>{
     for (const state of await all()) {
-      if (state.workspaceTabId === tabId && (tab.url || changeInfo.url) && (tab.url || changeInfo.url) !== chrome.runtime.getURL(`workspace.html?id=${state.id}`)) await closeWorkspace(state,true);
-      else if (state.tabId === tabId) {
-        disposeScan(state);
-        state.sourceEpoch=(state.sourceEpoch || 0)+1;delete state.sourceDocumentId;delete state.scanRequest;
-        state.scan={cursor:null,hasMore:false,invalidated:true};
-        await save(state);
-      }
+      try {
+        if (state.workspaceTabId === tabId && (tab.url || changeInfo.url) && (tab.url || changeInfo.url) !== chrome.runtime.getURL(`workspace.html?id=${state.id}`)) await closeWorkspace(state,true);
+        else if (state.tabId === tabId) {
+          disposeScan(state);
+          state.sourceEpoch=(state.sourceEpoch || 0)+1;delete state.sourceDocumentId;delete state.scanRequest;
+          state.scan={cursor:null,hasMore:false,invalidated:true};
+          await save(state);
+        }
+      } catch {}
     }
   }).catch(()=>{});
 });
