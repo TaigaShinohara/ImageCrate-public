@@ -15,4 +15,4 @@
 3. 実機のiPhone・iPadとMacで、有効化・収集・プレビュー・ZIPの保存と共有を確認する。
 4. [スクリーンショット](https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications/)を提出画面で確認する（各1〜10枚、透過不可）。iPhone 6.9インチの日本語3枚はある。6.3インチ（1179×2556 か 1206×2622）を求められた場合と、英語、iPad・Macは撮る必要がある。サイズはiPadは13インチの 2064×2752 か 2048×2732、Macは 1280×800 / 1440×900 / 2560×1600 / 2880×1800。提出画面が別のサイズを求めたら従う。`store/screenshots/` はChrome版の画面なので使わない。
 5. プライバシーポリシーURL（`docs/PRIVACY_POLICY.md` のGitHub上のURL）とサポートURL（`https://github.com/TaigaShinohara/ImageCrate-public/issues` など、連絡先に届くページ）を入力する。
-6. 年齢区分、価格、配信地域、[輸出コンプライアンス](https://developer.apple.com/documentation/bundleresources/information-property-list/itsappusesnonexemptencryption)を本人が回答する。
+6. 年齢区分、価格、配信地域、[輸出コンプライアンス](https://developer.apple.com/documentation/bundleresources/information-property-list/itsappusesnonexemptencryption)を本人が回答する。輸出コンプライアンスは2026-12-19に本人が「独自の暗号化なし（免除）」と回答し、`ITSAppUsesNonExemptEncryption` を `NO` に設定した。暗号機能を足したら見直す。
