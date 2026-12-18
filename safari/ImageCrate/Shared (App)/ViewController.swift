@@ -16,6 +16,7 @@ typealias PlatformViewController = NSViewController
 #endif
 
 let extensionBundleIdentifier = "com.imagecrate.app.Extension"
+let privacyPolicyURL = URL(string: "https://github.com/TaigaShinohara/ImageCrate-public/blob/main/docs/PRIVACY_POLICY.md")!
 
 class ViewController: PlatformViewController, WKNavigationDelegate, WKScriptMessageHandler {
 
@@ -53,6 +54,15 @@ class ViewController: PlatformViewController, WKNavigationDelegate, WKScriptMess
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.body as? String == "open-privacy-policy" {
+#if os(iOS)
+            UIApplication.shared.open(privacyPolicyURL)
+#elseif os(macOS)
+            NSWorkspace.shared.open(privacyPolicyURL)
+#endif
+            return
+        }
+
 #if os(macOS)
         if (message.body as! String != "open-preferences") {
             return
