@@ -10,7 +10,6 @@ const TEXT = {
         macEnable: "Safariの設定 →「機能拡張」で ImageCrate をオンにします。",
         macOpen: "画像のあるページを開き、ツールバーの ImageCrate ボタンを押します。",
         openSettings: "終了してSafariの設定を開く",
-        privacyPolicy: "プライバシーポリシー",
     },
     en: {
         lead: "A Safari extension to review, select and save the images on a page.",
@@ -23,7 +22,6 @@ const TEXT = {
         macEnable: "In Safari Settings → Extensions, turn on ImageCrate.",
         macOpen: "Open a page with images and click the ImageCrate toolbar button.",
         openSettings: "Quit and Open Safari Settings…",
-        privacyPolicy: "Privacy Policy",
     },
 };
 
@@ -55,10 +53,5 @@ function openPreferences() {
     webkit.messageHandlers.controller.postMessage("open-preferences");
 }
 
-function openPrivacyPolicy() {
-    webkit.messageHandlers.controller.postMessage("open-privacy-policy");
-}
-
 localize(navigator.language);
 document.querySelector("button.open-preferences").addEventListener("click", openPreferences);
-document.querySelector("button.open-privacy-policy").addEventListener("click", openPrivacyPolicy);
