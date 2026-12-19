@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {readFile} from 'node:fs/promises';
+import {basename} from 'node:path';
 import {inflateSync} from 'node:zlib';
 import {fileURLToPath} from 'node:url';
 import {packageExtension} from '../scripts/package.mjs';
@@ -122,7 +123,7 @@ function pngAlpha(bytes) {
 
 test('the package zip contains the extension root and no personal data', async () => {
   const result = await packageExtension({root});
-  assert.match(result.zipPath, /imagecrate-0\.1\.0\.zip$/);
+  assert.equal(basename(result.zipPath), `imagecrate-${manifest.version}.zip`);
   assert.ok(result.fileCount > 10);
 });
 

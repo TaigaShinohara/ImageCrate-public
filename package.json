@@ -1,6 +1,6 @@
 {
   "name": "imagecrate",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "Webページの画像を確認して選んで一括保存するブラウザ拡張機能（Chrome & Safari / iOS）",
