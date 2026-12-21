@@ -74,11 +74,32 @@ try {
   await manager.waitForFunction(()=>!document.querySelector('#save-settings').open);
   assert.equal(await manager.evaluate(async()=>(await (await import('./directory-store.js')).getLastDestination()).destination),'zip');
 
+  // Leave room for the phone browser toolbar and check the actual scroll port.
+  const checkPhoneHandoff = async (button) => {
+    await manager.setViewportSize({width: 390, height: 660});
+    const layout = await manager.evaluate(id => {
+      const tray = document.querySelector('.footer-inner');
+      const box = tray.getBoundingClientRect();
+      const visible = selector => {
+        const r = document.querySelector(selector).getBoundingClientRect();
+        return r.height > 0 && r.top >= box.top && r.bottom <= Math.min(box.bottom, innerHeight) + 1;
+      };
+      return {
+        ready: [id, '#cancel', '#save-status', '#batch-destination'].every(visible),
+        overflow: tray.scrollWidth > tray.clientWidth || tray.scrollHeight > tray.clientHeight + 1,
+        duplicate: !!document.querySelector('#save').getClientRects().length,
+      };
+    }, button);
+    assert.deepEqual(layout, {ready:true, overflow:false, duplicate:false});
+    await manager.setViewportSize({width:1280,height:900});
+  };
+
   // A cancelled or refused share sheet is not a save. The user can try again.
   await manager.waitForFunction(()=>document.querySelectorAll('.thumb img').length===2);
   await shareMode('cancel');await select(['red.svg','blue.svg']);
   await manager.locator('#save').click();await waiting();
   assert.deepEqual(await statuses(),['in_progress','in_progress'],'nothing is complete before the ZIP is handed over');
+  await checkPhoneHandoff('#zip-deliver');
   assert.equal((await session()).selectedURLs.length,2);
   assert.equal(await manager.locator('.thumb img').count(),2,'loaded previews stay visible while saving');
   for(const mode of ['cancel','expired']) {
@@ -127,6 +148,7 @@ try {
   await manager.locator('#save').click();await downloaded;await waiting();
   assert.deepEqual(await statuses(),['in_progress']);
   await manager.waitForTimeout(1800);
+  await checkPhoneHandoff('#zip-confirm');
   const again=manager.waitForEvent('download');await manager.locator('#zip-deliver').click();
   assert.equal(await (await again).failure(),null,'the same ZIP can be downloaded again later');
   await manager.locator('#zip-confirm').click();await idle();
