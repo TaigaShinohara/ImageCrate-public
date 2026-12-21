@@ -14,6 +14,7 @@
   <symbol id="icon-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 5-5 4 4 4-6 5 7"/></symbol>
   <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M8 5H5v14h14v-3M12 4h8v8M20 4l-10 10"/></symbol>
   <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5M6.1 6.1A8 8 0 0 1 20 12M4 12a8 8 0 0 0 13.9 5.9"/></symbol>
+  <symbol id="icon-zoom" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="M16 16l5 5M7 10.5h7M10.5 7v7"/></symbol>
   <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
   <symbol id="icon-filter" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></symbol>
   <symbol id="icon-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
@@ -60,8 +61,9 @@
   <div id="notices" class="notice" hidden></div>
 
   <section class="gallery" aria-labelledby="gallery-heading">
-    <div class="gallery-heading"><h2 id="gallery-heading" tabindex="-1">画像</h2><span id="count" class="count">表示0 / 全0件</span></div>
-    <nav class="gallery-views" aria-label="表示する画像"><button id="view-all" class="quiet" aria-pressed="true">すべて</button><button id="view-selected" class="quiet" aria-pressed="false">選択済み 0</button><button id="view-added" class="quiet" aria-pressed="false" hidden>新しく見つかった画像</button></nav>
+    <div class="gallery-heading"><h2 id="gallery-heading" tabindex="-1">画像</h2><span id="count" class="count">表示0 / 全0件</span>
+      <nav class="gallery-views" aria-label="表示する画像"><button id="view-all" class="quiet" aria-pressed="true">すべて</button><button id="view-selected" class="quiet" aria-pressed="false">選択済み 0</button><button id="view-added" class="quiet" aria-pressed="false" hidden>新しく見つかった画像</button></nav>
+    </div>
     <div id="search-tools" class="search-tools">
       <label class="search-field"><span class="sr-only">画像を検索</span><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><input id="query" data-testid="image-search-input" type="search" placeholder="画像を検索" autocomplete="off"></label>
       <details id="filters" data-testid="filters-panel" class="filter-disclosure disclosure">
@@ -156,7 +158,7 @@
         <svg class="icon preview-access-icon" aria-hidden="true"><use href="#icon-shield"/></svg>
         <div class="preview-access-titles">
           <h3 id="preview-access-heading">プレビューのアクセス許可が必要です</h3>
-          <p class="preview-access-intro">安全のため、画像配信元へのアクセス許可が必要です。許可しなくても選択と保存はできます。</p>
+          <p class="preview-access-intro">許可しなくても画像を選べます。保存時に許可が必要な場合があります。</p>
         </div>
       </div>
       <div id="preview-access-origins" class="preview-access-origins"></div>
@@ -194,12 +196,12 @@
       <legend>保存する場所</legend>
       <label class="destination-option"><input id="destination-downloads" type="radio" name="destination" value="downloads" checked><span><strong>Chromeのダウンロード先</strong><span id="downloads-caption" class="option-caption">ImageCrateフォルダの中に保存</span></span></label>
       <label class="destination-option"><input id="destination-directory" type="radio" name="destination" value="directory"><span><strong>選択したフォルダ</strong><span id="chosen-directory" class="option-caption">まだ選択していません</span></span></label>
-      <label class="destination-option"><input id="destination-zip" type="radio" name="destination" value="zip"><span><strong>ZIPファイルにまとめて保存</strong><span class="option-caption">1つのZIPファイルにまとめて保存・共有</span></span></label>
+      <label class="destination-option"><input id="destination-zip" type="radio" name="destination" value="zip"><span><strong>ZIPファイル</strong><span class="option-caption">まとめて保存・共有</span></span></label>
       <div class="directory-actions"><button id="choose-directory" data-testid="choose-directory-button" class="secondary" type="button">フォルダを選ぶ</button><button id="directory-reconnect" class="secondary" type="button" hidden>このフォルダへの保存を許可</button></div>
       <p id="directory-status" class="settings-note directory-status" role="status"></p>
       <p id="directory-details" class="settings-note directory-details" hidden>選択したフォルダへ保存するときは、このタブを開いたままにしてください。保存する画像の配信元へのアクセス許可をChromeに求める場合があります。配信元へのアクセス許可は、Chromeの拡張機能設定で取り消せます。</p>
       <label class="remember-destination"><input id="remember-destination" type="checkbox" checked aria-describedby="remember-destination-help"><span>次の作業でもこの保存先を使う</span></label>
-      <p id="remember-destination-help" class="settings-note">OFFで次回用の保存先を忘れます。現在の作業の再読み込み・中断分の再開に必要な参照は保持します。</p>
+      <p id="remember-destination-help" class="settings-note">オフにすると次回の保存先を忘れます。この作業の再読み込みや再開には保存先を保持します。</p>
     </fieldset>
     <section class="folder-settings" aria-labelledby="folder-label">
       <label id="folder-label" class="settings-label" for="folder-name">まとめるフォルダ名</label>

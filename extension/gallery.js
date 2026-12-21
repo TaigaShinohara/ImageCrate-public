@@ -407,7 +407,12 @@ export class Gallery {
     jump.dataset.galleryRole='save';jump.addEventListener('focus',()=>{this.lastURL=item.url;});
     const previewText=variants>1?t('確認・他{n}候補',{n:variants-1}):t('大きく確認');
     const preview=node('button','preview-open');preview.type='button';
-    preview.append(icon('search'),node('span','preview-open-text',previewText));
+    preview.append(icon('zoom'));
+    if(variants>1) preview.append(node('span','preview-open-text',previewText));
+    else {
+      preview.title=previewText;
+      preview.setAttribute('aria-label',previewText);
+    }
     preview.dataset.galleryRole='preview';preview.addEventListener('focus',()=>{this.lastURL=item.url;});
     preview.onclick=()=>this.openViewer(item.url,preview);
     const permission=node('button','secondary preview-permission'),details=node('div','preview-details');permission.type='button';permission.dataset.galleryRole='permission';
