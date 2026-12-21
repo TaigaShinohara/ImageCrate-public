@@ -129,3 +129,9 @@ test('saveSettings and destinationLabel correctly format mobile zip batches', ()
   assert.equal(settings.folderName, 'iPhone画像まとめ');
   assert.equal(destinationLabel(settings), 'ZIP保存 / iPhone画像まとめ.zip');
 });
+
+test('Safari host avoids forced unwraps for nullable resources and script messages',()=>{
+  const swift=readFileSync(new URL('../safari/ImageCrate/Shared (App)/ViewController.swift',import.meta.url),'utf8');
+  assert.doesNotMatch(swift,/as! String|WKWebView!|resourceURL!|withExtension: "html"\)!/);
+  assert.match(swift,/message\.body as\? String/);
+});

@@ -29,8 +29,8 @@ async function reserve(directory, filename, operation, fileIO) {
     const name = uniqueName(filename, index);
     try { await fileIO(directory.getFileHandle(name), 'lookup'); }
     catch (error) {
-      if (error.name === 'TypeMismatchError') continue;
-      if (error.name !== 'NotFoundError') throw error;
+      if (error?.name === 'TypeMismatchError') continue;
+      if (error?.name !== 'NotFoundError') throw error;
       operation.check();
       // The origin-wide Web Lock excludes other ImageCrate writers between
       // checking this name and creating it. Existing files are never opened writable.

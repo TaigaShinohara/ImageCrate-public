@@ -156,3 +156,11 @@ test('the ZIP destination is remembered like the others', async () => {
   await h.putLastDestination({destination:'zip'});
   assert.deepEqual(await h.getLastDestination(), {handle:null,destination:'zip'});
 });
+
+test('null destination and policy writes reject before changing stored preferences',async()=>{
+  const h=await fixture();
+  await h.putLastDestination({destination:'zip'});
+  await assert.rejects(h.putLastDestination(null),/保存先の設定が不正/);
+  await assert.rejects(h.putLastDestination({destination:'downloads'},null),/次回用の保存先設定/);
+  assert.equal((await h.getLastDestination()).destination,'zip');
+});

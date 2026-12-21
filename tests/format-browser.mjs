@@ -175,7 +175,7 @@ export async function runFormatChecks({manager,worker,origin,downloadFolder}) {
     ];
     await replaceSession({
       ...original,items,jobs:[],history:[],batch:null,notices:[],scanned:true,
-      saveSettings:{destination:'downloads',format:'original',folderName:'形式検証',directoryName:''}
+      saveSettings:{destination:'downloads',format:'original',folderName:null,directoryName:''}
     });
     await reload();
     assert.equal((await readState()).batch,null,'format checks start with an explicit null batch');
@@ -202,6 +202,7 @@ export async function runFormatChecks({manager,worker,origin,downloadFolder}) {
     assert.equal(await manager.locator('.image-select:checked').count(),0,'automatic previews keep original-save selection independent');
     await noTransientResources();
     await manager.locator('#destination-change').click();
+    assert.equal(await manager.locator('#folder-name').inputValue(),original.title,'a null folder name falls back to the page title');
     assert.deepEqual(await manager.locator('#output-format option').evaluateAll(options=>options.map(option=>option.value)),['original','jpg','png','webp'],'only supported original/JPEG/PNG/WebP output choices are exposed');
     await manager.evaluate(async name=>{
       const root=await navigator.storage.getDirectory();const directory=await root.getDirectoryHandle(name,{create:true});

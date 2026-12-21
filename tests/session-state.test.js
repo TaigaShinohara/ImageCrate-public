@@ -93,3 +93,18 @@ test('all four sessions share one byte budget, including selected records and jo
   const state=session();state.selectedItems=[{...record(9),alt:'x'.repeat(9*1024*1024)}];state.selectedURLs=[record(9).url];
   assert.throws(()=>assertSessionBudget(state,[]),/容量/);
 });
+
+test('null session entries do not hide valid candidates, history, or pending work',()=>{
+  const job={id:'pending',status:'in_progress',url:record(1).url};
+  const old={items:[null,record(1)],selectedItems:[null,record(2)],selectedURLs:[null,record(2).url],
+    jobs:[null,job],history:[null,{actualFilename:'/private/file.png'}],notices:null,retiredImageOwners:[null]};
+  assert.equal(needsSessionPrivacyMigration(old),true);
+  const restored=sessionDefaults(old);
+  assert.deepEqual(selectableItems(restored),[record(2),record(1)]);
+  assert.deepEqual(restored.selectedURLs,[record(2).url]);
+  assert.deepEqual(restored.notices,[]);
+  assert.deepEqual(restored.retiredImageOwners,[]);
+  assert.deepEqual(restored.history,[{actualFilename:'file.png'}]);
+  assert.deepEqual(restored.jobs.map(j=>j.id),['pending']);
+  assert.equal(old.jobs.length,2);
+});

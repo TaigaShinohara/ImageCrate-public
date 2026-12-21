@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -147,4 +147,14 @@ test('agent CLI: workspace exposes stable data-testid selectors', async () => {
     assert.ok(ids.includes(required), required);
   }
   assert.equal(new Set(ids).size, ids.length, 'testids must be unique');
+});
+
+test('agent CLI: null profile entries fail safely without rewriting saved data',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'ic-agent-'));
+  const path=join(dir,'profiles.json'),raw=JSON.stringify({profiles:[null,{id:'old'}]});
+  await writeFile(path,raw);
+  const result=await agent(['list','profiles'],dir);
+  assert.equal(result.code,2);
+  assert.match(result.json.error.message,/profiles.json/);
+  assert.equal(await readFile(path,'utf8'),raw);
 });

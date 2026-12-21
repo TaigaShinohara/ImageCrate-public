@@ -68,3 +68,7 @@ test('format settings, filename suffixes and workspace ownership agree', () => {
   assert.equal(requiresWorkspace(saveSettings()),false);
   assert.equal(requiresWorkspace(saveSettings({destination:'directory'})),true);
 });
+
+test('null optional save settings use the same defaults as an omitted snapshot',()=>{
+  assert.deepEqual(saveSettings(null,'Page'),saveSettings(undefined,'Page'));
+});

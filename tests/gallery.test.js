@@ -410,3 +410,8 @@ test('viewer touch gestures support horizontal swiping for next/prev navigation 
     if (previousDocument === undefined) delete globalThis.document; else globalThis.document = previousDocument;
   }
 });
+
+test('disconnected workspace has no preview candidates during page teardown',()=>{
+  assert.deepEqual(candidateCatalog(null),[]);
+  assert.deepEqual(candidateCatalog(undefined),[]);
+});

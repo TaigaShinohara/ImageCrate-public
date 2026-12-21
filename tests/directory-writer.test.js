@@ -370,3 +370,10 @@ test('resource settlement is also attached to known write failures with delayed 
   let settled=false;failure.resourcesSettled.then(()=>{settled=true;});await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);
   finishAbort.resolve();await failure.resourcesSettled;assert.equal(h.entries.size,0);
 });
+
+test('null lookup rejection does not authorize creating a file or leak a TypeError',async()=>{
+  let creates=0;
+  const directory={async getFileHandle(name,options){if(options?.create)creates++;throw null;}};
+  await assert.rejects(writeImage(directory,'photo.png','https://example.test/image',{fetchImpl:async()=>image()}),/画像の書き込みに失敗/);
+  assert.equal(creates,0);
+});

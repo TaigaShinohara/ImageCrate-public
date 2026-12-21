@@ -100,6 +100,9 @@ function stateDir(flags) {
 
 async function loadProfiles(dir) {
   const data = await readJson(new URL('profiles.json', `file://${dir}`), null);
+  if (Array.isArray(data?.profiles) && data.profiles.some(profile => profile == null)) {
+    throw new CliError('app_failure', 'profiles.json contains an empty profile. Repair the file before continuing.', EXIT.app);
+  }
   return data && Array.isArray(data.profiles) ? data : { schema_version: SCHEMA_VERSION, profiles: [], idempotency: {} };
 }
 async function saveProfiles(dir, data) {

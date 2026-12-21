@@ -5,6 +5,7 @@ export function createPreviewStartup({onOpen,onError=()=>{}}={}){
   const opening=new Map();
   return {
     open(tab){
+      if(tab?.id==null)return Promise.resolve(onError(new Error('元ページは閉じられています。')));
       if(opening.has(tab.id))return opening.get(tab.id);
       let result;
       try{result=onOpen(tab);}catch(error){result=Promise.reject(error);}

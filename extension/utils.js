@@ -21,7 +21,8 @@ export function sanitizePart(value, fallback = 'untitled') {
   safe = safe.replace(/[. ]+$/g, '') || fallback;
   return safe;
 }
-export function saveSettings(input = {}, title = t('ページ')) {
+export function saveSettings(input, title = t('ページ')) {
+  input ??= {};
   return {destination: input.destination === 'directory' ? 'directory' : input.destination === 'zip' ? 'zip' : 'downloads',
     folderName: sanitizePart(String(input.folderName || '').trim() || title, t('ページ')),
     directoryName: String(input.directoryName || '').slice(0, 512),
