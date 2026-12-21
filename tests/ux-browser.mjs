@@ -600,10 +600,10 @@ try {
   // The next-use memo is separate from pinned session/batch handles. Use a
   // second real extension page to exercise stale drafts across IDB transactions.
   const rememberSnapshot = page => page.evaluate(async () => {
-    const {getRememberDestination,getLastDestination,getDirectory}=await import('./directory-store.js');
+    const {getRememberDestination,getLastDestination,getDirectory,readStoredRecord}=await import('./directory-store.js');
     const policy=await getRememberDestination(),last=await getLastDestination();
     return {policy,last:last&&{destination:last.destination,name:last.handle?.name || null},
-      rawLast:Boolean(await getDirectory('last')),rawDestination:Boolean(await getDirectory('last-destination'))};
+      rawLast:Boolean(await getDirectory('last')),rawDestination:Boolean(await readStoredRecord('last-destination'))};
   });
   const assertRememberSetting = async (page, expected, message) => {
     // Opening the dialog starts a real async IndexedDB policy read. Its

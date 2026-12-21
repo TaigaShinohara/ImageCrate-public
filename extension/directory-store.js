@@ -76,10 +76,36 @@ async function access(key, mode, operation) {
   });
 }
 
-/** @param {string} key @returns {Promise<FileSystemDirectoryHandle|null>} */
-export const getDirectory = key => access(key, 'readonly', store => store.get(key));
+// The store also holds preference records. Only the directory reader may
+// supply a handle to workspace code.
+/** @param {string} key @returns {Promise<unknown>} */
+export const readStoredRecord = key => access(key, 'readonly', store => store.get(key));
+/** @param {string} key @param {unknown} record */
+export const writeStoredRecord = (key, record) => access(key, 'readwrite', store => store.put(record, key));
+
+/** @param {unknown} value @returns {value is FileSystemDirectoryHandle} */
+function isDirectory(value) {
+  return !!value && typeof value === 'object' && 'kind' in value && value.kind === 'directory'
+    && 'name' in value && typeof value.name === 'string'
+    && 'queryPermission' in value && typeof value.queryPermission === 'function'
+    && 'requestPermission' in value && typeof value.requestPermission === 'function'
+    && 'getDirectoryHandle' in value && typeof value.getDirectoryHandle === 'function';
+}
+
+/** @param {unknown} value */
+function directoryOrNull(value) {
+  if (value == null) return null;
+  if (!isDirectory(value)) throw new DestinationPolicyError('保存先の設定を読み込めませんでした。もう一度フォルダを選んでください。');
+  return value;
+}
+
+/** @param {string} key */
+export const getDirectory = async key => directoryOrNull(await readStoredRecord(key));
 /** @param {string} key @param {FileSystemDirectoryHandle} handle */
-export const putDirectory = (key, handle) => access(key, 'readwrite', store => store.put(handle, key));
+export async function putDirectory(key, handle) {
+  if (!isDirectory(handle)) throw new Error('保存先の設定が不正です。もう一度フォルダを選んでください。');
+  return writeStoredRecord(key, handle);
+}
 /** @param {string} key */
 export const deleteDirectory = key => access(key, 'readwrite', store => store.delete(key));
 
@@ -100,9 +126,14 @@ export async function getRememberDestination() {
 
 export async function getLastDestination() {
   if (!(await getRememberDestination()).remember) return null;
-  const stored = await access('last-destination', 'readonly', store => store.get('last-destination'));
-  if (stored && ['directory','downloads','zip'].includes(stored.destination)) {
-    return {handle:stored.handle || null, destination:stored.destination};
+  const stored = await readStoredRecord('last-destination');
+  if (stored != null) {
+    if (typeof stored === 'object' && 'destination' in stored && typeof stored.destination === 'string'
+      && ['directory','downloads','zip'].includes(stored.destination)) {
+      const handle = directoryOrNull('handle' in stored ? stored.handle : null);
+      if (handle || stored.destination !== 'directory') return {handle, destination:stored.destination};
+    }
+    throw new DestinationPolicyError('保存先の設定を読み込めませんでした。もう一度フォルダを選んでください。');
   }
   const handle = await getDirectory('last');
   return handle ? {handle, destination:'directory'} : null;
@@ -114,7 +145,7 @@ export async function getLastDestination() {
  */
 export async function putLastDestination(settings, policyChange = {}) {
   const {handle = null, destination} = settings ?? {};
-  if (!['directory','downloads','zip'].includes(destination) || (destination === 'directory' && !handle)) {
+  if ((handle != null && !isDirectory(handle)) || !['directory','downloads','zip'].includes(destination) || (destination === 'directory' && !handle)) {
     throw new Error('保存先の設定が不正です。もう一度フォルダを選んでください。');
   }
   if (policyChange == null) throw new Error('次回用の保存先設定が正しくありません。設定を開き直してください。');

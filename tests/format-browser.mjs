@@ -76,10 +76,10 @@ export async function runFormatChecks({manager,worker,origin,downloadFolder}) {
   // Startup prunes stale batch handles. Keep backups under non-session keys so
   // restoring the old session also restores its original selected folder.
   await manager.evaluate(async({id,batchId,directoryKey,prefix})=>{
-    const {getDirectory,putDirectory}=await import('./directory-store.js');
+    const {readStoredRecord,writeStoredRecord}=await import('./directory-store.js');
     for(const [name,key] of [['session',`session:${id}`],['last','last'],['last-destination','last-destination'],['remember-destination','remember-destination'],['applied',directoryKey],['batch',`batch:${batchId}`]]) {
       if(!key)continue;
-      const handle=await getDirectory(key);if(handle)await putDirectory(prefix+name,handle);
+      const handle=await readStoredRecord(key);if(handle)await writeStoredRecord(prefix+name,handle);
     }
   },{id:original.id,batchId:original.batch?.id,directoryKey:original.saveSettings?.directoryKey,prefix:backupPrefix});
   const poll=async(predicate,label='format batch',timeout=15000)=>{
@@ -432,11 +432,11 @@ export async function runFormatChecks({manager,worker,origin,downloadFolder}) {
     // This helper is embedded before the existing worker-restart, collection,
     // responsive-layout and 500-item tests. Restore their exact fixture state.
     await manager.evaluate(async({state,local,prefix})=>{
-      const {getDirectory,putDirectory,deleteDirectory}=await import('./directory-store.js');
+      const {readStoredRecord,writeStoredRecord,deleteDirectory}=await import('./directory-store.js');
       for(const [name,target] of [['session',`session:${state.id}`],['last','last'],['last-destination','last-destination'],['remember-destination','remember-destination'],['applied',state.saveSettings?.directoryKey],['batch',`batch:${state.batch?.id}`]]) {
         if(!target)continue;
-        const handle=await getDirectory(prefix+name);
-        if(handle)await putDirectory(target,handle);else if(name!=='batch' || state.batch)await deleteDirectory(target);
+        const handle=await readStoredRecord(prefix+name);
+        if(handle)await writeStoredRecord(target,handle);else if(name!=='batch' || state.batch)await deleteDirectory(target);
         await deleteDirectory(prefix+name);
       }
       const current=await chrome.storage.local.get(null);

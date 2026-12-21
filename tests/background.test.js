@@ -2367,3 +2367,24 @@ test('null native events and search entries cannot claim or cancel a pending dow
   assert.deepEqual(h.cancelled,[]);
   assert.deepEqual(h.requested,[]);
 });
+
+test('a mismatched workspace id cannot redirect a write to another session', async t => {
+  const h=await browser(t);
+  const original={...h.state,id:'other'};
+  h.store.set('workspace:work',structuredClone(original));
+  const reply=await h.send({type:'ui',patch:{query:'redirect'}});
+  assert.equal(reply.ok,false);
+  assert.equal(h.store.has('workspace:other'),false);
+  assert.deepEqual(h.store.get('workspace:work'),original);
+});
+
+test('malformed workspace collections cannot block another workspace or be overwritten', async t => {
+  const h=await browser(t);
+  const broken={...h.state,id:'broken',jobs:{},items:'bad'};
+  h.store.set('workspace:broken',structuredClone(broken));
+  const prune=await h.send({type:'prune-directories'});
+  assert.equal(prune.ok,true,prune.error);
+  const reply=await h.send({type:'ui',patch:{query:'valid'}});
+  assert.equal(reply.ok,true,reply.error);
+  assert.deepEqual(h.store.get('workspace:broken'),broken);
+});

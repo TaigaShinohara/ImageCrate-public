@@ -100,3 +100,17 @@ test('blocked localStorage getter keeps onboarding usable without persistence', 
     else delete globalThis.localStorage;
   }
 });
+
+test('incomplete onboarding markup does not prevent workspace initialization', async t => {
+  class Dialog { querySelector(){return null;} }
+
+  for(const key of ['HTMLDialogElement','HTMLButtonElement']){
+    const saved=Object.getOwnPropertyDescriptor(globalThis,key);
+    Object.defineProperty(globalThis,key,{configurable:true,value:key==='HTMLDialogElement'?Dialog:class Button {}});
+    t.after(()=>{if(saved) Object.defineProperty(globalThis,key,saved); else delete globalThis[key];});
+  }
+  const {createOnboardingController}=await import('../extension/onboarding.js');
+  const dialog=new Dialog();
+  assert.equal(createOnboardingController({dialog,storage:null}),null);
+  assert.equal(createOnboardingController({dialog:{},storage:null}),null);
+});

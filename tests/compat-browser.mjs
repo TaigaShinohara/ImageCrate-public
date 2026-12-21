@@ -209,9 +209,9 @@ try {
   checked('Chrome 116 settings cancel preserves the applied name/format');
 
   const remember = await manager.evaluate(async()=>{
-    const {getDirectory,putDirectory,deleteDirectory,getLastDestination,getRememberDestination,putLastDestination}=await import('./directory-store.js');
+    const {getDirectory,putDirectory,readStoredRecord,writeStoredRecord,deleteDirectory,getLastDestination,getRememberDestination,putLastDestination}=await import('./directory-store.js');
     const keys=['last','last-destination','remember-destination'],snapshot=[];
-    for(const key of keys)snapshot.push([key,await getDirectory(key)]);
+    for(const key of keys)snapshot.push([key,await readStoredRecord(key)]);
     const handle=await (await navigator.storage.getDirectory()).getDirectoryHandle('compat-policy-probe',{create:true});
     const suffix=crypto.randomUUID(),liveKeys=[`session:compat-policy:${suffix}`,`batch:compat-policy:${suffix}`];
     try {
@@ -219,7 +219,7 @@ try {
       const initial=await getRememberDestination();
       const on=await putLastDestination({handle,destination:'directory'},{remember:true,expectedRevision:initial.revision});
       const off=await putLastDestination({handle,destination:'directory'},{remember:false,expectedRevision:on.revision});
-      const forgotten=await getLastDestination()===null && await getDirectory('last')===null && await getDirectory('last-destination')===null;
+      const forgotten=await getLastDestination()===null && await getDirectory('last')===null && await readStoredRecord('last-destination')===null;
       const ordinary=await putLastDestination({handle,destination:'directory'});
       const ordinaryPreservesOff=!ordinary.remember && ordinary.revision===off.revision && await getLastDestination()===null;
       let staleRejected=false;
@@ -229,7 +229,7 @@ try {
       const final=await getRememberDestination();
       return {forgotten,ordinaryPreservesOff,staleRejected,pinnedHandles,stillOff:!final.remember,revisionAdvanced:off.revision===on.revision+1};
     } finally {
-      for(const [key,value]of snapshot){if(value===null)await deleteDirectory(key);else await putDirectory(key,value);}
+      for(const [key,value]of snapshot){if(value===null)await deleteDirectory(key);else await writeStoredRecord(key,value);}
       for(const key of liveKeys)await deleteDirectory(key);
     }
   });

@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+const directory = name => ({kind:'directory', name, queryPermission(){}, requestPermission(){}, getDirectoryHandle(){}});
+
 let fixtureNumber = 0;
 async function fixture(initial = {}) {
   const records = new Map(Object.entries(initial));
@@ -58,7 +60,7 @@ async function fixture(initial = {}) {
 }
 
 test('last destination reads legacy handle data without writing a migration', async () => {
-  const handle = {name:'Legacy directory'};
+  const handle = directory('Legacy directory');
   const h = await fixture({last:handle});
   assert.deepEqual(await h.getLastDestination(), {handle,destination:'directory'});
   assert.equal(h.records.has('last-destination'), false);
@@ -69,7 +71,7 @@ test('last destination reads legacy handle data without writing a migration', as
 });
 
 test('remembered destination contains only its mode and handle, retaining a directory in downloads mode', async () => {
-  const handle = {name:'Chosen directory'};
+  const handle = directory('Chosen directory');
   const h = await fixture();
   await h.putLastDestination({handle,destination:'downloads',format:'webp',folderName:'Page-specific name'});
   assert.deepEqual(await h.getLastDestination(), {handle,destination:'downloads'});
@@ -81,7 +83,7 @@ test('remembered destination contains only its mode and handle, retaining a dire
 });
 
 test('a failed destination commit preserves both prior mode and legacy handle', async () => {
-  const oldHandle = {name:'Applied directory'}; const newHandle = {name:'Draft directory'};
+  const oldHandle = directory('Applied directory'); const newHandle = directory('Draft directory');
   const h = await fixture();
   await h.putLastDestination({handle:oldHandle,destination:'directory'});
   h.control.failWriteKey = 'last-destination';
@@ -93,7 +95,7 @@ test('a failed destination commit preserves both prior mode and legacy handle', 
 });
 
 test('pruning removes expired session and batch handles while keeping the remembered selection', async () => {
-  const handle = {name:'Remembered directory'}; const h = await fixture();
+  const handle = directory('Remembered directory'); const h = await fixture();
   await h.putLastDestination({handle,destination:'downloads'});
   for (const key of ['session:keep','session:expired','batch:expired','unrelated']) await h.putDirectory(key,handle);
   await h.pruneDirectories(['session:keep']);
@@ -102,7 +104,7 @@ test('pruning removes expired session and batch handles while keeping the rememb
 });
 
 test('OFF atomically forgets only next-use memo and remains OFF through ordinary settings applies', async () => {
-  const handle={name:'Active directory'}, other={name:'Other directory'};
+  const handle=directory('Active directory'), other=directory('Other directory');
   const h=await fixture();
   await h.putLastDestination({handle,destination:'directory'});
   await h.putDirectory('session:active',handle);await h.putDirectory('batch:pending',handle);
@@ -112,7 +114,7 @@ test('OFF atomically forgets only next-use memo and remains OFF through ordinary
   assert.equal(await h.getDirectory('session:active'),handle);assert.equal(await h.getDirectory('batch:pending'),handle);
   // A pre-policy/older tab could leave a legacy value. Reads must not use it,
   // and applying a format/location from a stale tab must not turn OFF back on.
-  await h.putDirectory('last',other);await h.putDirectory('last-destination',{handle:other,destination:'directory'});
+  await h.putDirectory('last',other);await h.writeStoredRecord('last-destination',{handle:other,destination:'directory'});
   assert.equal(await h.getLastDestination(),null);
   assert.deepEqual(await h.putLastDestination({handle:other,destination:'directory'}),{remember:false,revision:1});
   assert.equal(h.records.has('last'),false);assert.equal(h.records.has('last-destination'),false);
@@ -122,7 +124,7 @@ test('OFF atomically forgets only next-use memo and remains OFF through ordinary
 });
 
 test('explicit policy changes require the latest revision and ON can remember again', async () => {
-  const handle={name:'Chosen directory'}, stale={name:'Stale draft'};
+  const handle=directory('Chosen directory'), stale=directory('Stale draft');
   const h=await fixture();await h.putLastDestination({handle,destination:'directory'},{remember:false,expectedRevision:0});
   await assert.rejects(h.putLastDestination({handle:stale,destination:'directory'},{remember:true,expectedRevision:0}),/別の作業で変更/);
   assert.deepEqual(await h.getRememberDestination(),{remember:false,revision:1});assert.equal(await h.getLastDestination(),null);
@@ -131,7 +133,7 @@ test('explicit policy changes require the latest revision and ON can remember ag
 });
 
 test('failed OFF and ON transactions preserve policy and both memo entries', async () => {
-  const handle={name:'Applied directory'};const h=await fixture();await h.putLastDestination({handle,destination:'directory'});
+  const handle=directory('Applied directory');const h=await fixture();await h.putLastDestination({handle,destination:'directory'});
   h.control.failWriteKey='remember-destination';
   await assert.rejects(h.putLastDestination({handle,destination:'directory'},{remember:false,expectedRevision:0}),/記録できません/);
   assert.deepEqual(await h.getRememberDestination(),{remember:true,revision:0});
@@ -144,7 +146,7 @@ test('failed OFF and ON transactions preserve policy and both memo entries', asy
 });
 
 test('malformed existing policy fails without remembering a destination', async () => {
-  const handle={name:'Directory'},h=await fixture({'remember-destination':{remember:'false',revision:1}});
+  const handle=directory('Directory'),h=await fixture({'remember-destination':{remember:'false',revision:1}});
   await assert.rejects(h.getRememberDestination(),/読み込めません/);
   await assert.rejects(h.getLastDestination(),/読み込めません/);
   await assert.rejects(h.putLastDestination({handle,destination:'directory'}),/読み込めません/);
@@ -163,4 +165,13 @@ test('null destination and policy writes reject before changing stored preferenc
   await assert.rejects(h.putLastDestination(null),/保存先の設定が不正/);
   await assert.rejects(h.putLastDestination({destination:'downloads'},null),/次回用の保存先設定/);
   assert.equal((await h.getLastDestination()).destination,'zip');
+});
+
+test('non-directory records cannot become active or remembered directory handles', async () => {
+  for (const invalid of [{name:'broken'}, {kind:'file',name:'image.png'}, 'folder']) {
+    const h=await fixture({'session:broken':invalid,'last-destination':{destination:'directory',handle:invalid}});
+    await assert.rejects(h.getDirectory('session:broken'), /読み込めません/);
+    await assert.rejects(h.getLastDestination(), /読み込めません/);
+    assert.equal(h.records.get('session:broken'),invalid);
+  }
 });
