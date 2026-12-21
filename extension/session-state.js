@@ -40,15 +40,40 @@ export function needsSessionPrivacyMigration(input) {
     || /** @type {const} */ (['jobs','history']).some(field=>Array.isArray(input[field]) && input[field].some(job=>
       job == null || Object.hasOwn(job,'actualFilename') && (!actualFilenameBasename(job.actualFilename) || job.actualFilename!==actualFilenameBasename(job.actualFilename))));
 }
+// A saved UI snapshot can predate the current controls. Only restore values
+// that those controls can consume; leave unrelated valid choices intact.
+/** @param {unknown} stored @returns {UI} */
+function restoreUI(stored) {
+  /** @type {UI} */
+  const ui = defaultUI();
+  if (!stored || typeof stored !== 'object') return ui;
+  for (const key of /** @type {const} */ (['query','type','focusAnchor'])) {
+    const value = Reflect.get(stored,key);
+    if (typeof value === 'string') ui[key] = value;
+  }
+  for (const key of /** @type {const} */ (['width','height','maxWidth','maxHeight','scrollY'])) {
+    const value = Reflect.get(stored,key);
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) ui[key] = value;
+  }
+  for (const key of /** @type {const} */ (['onlySelected','filtersOpen','helpOpen','excludeAdLike'])) {
+    const value = Reflect.get(stored,key);
+    if (typeof value === 'boolean') ui[key] = value;
+  }
+  if ('view' in stored && (stored.view === 'selected' || stored.view === 'added')) ui.view = stored.view;
+  if ('saveScope' in stored && stored.saveScope === 'failed') ui.saveScope = stored.saveScope;
+  if ('failedBatchId' in stored && typeof stored.failedBatchId === 'string') ui.failedBatchId = stored.failedBatchId;
+  return ui;
+}
+
 /** @param {SessionInput} input @returns {Session} */
 export function sessionDefaults(input) {
   input=minimizeSessionPrivacy(input);
-  const state = {...input,revision:Number.isSafeInteger(input.revision) ? input.revision ?? 0 : 0,
+  const state = {...input,scanned:input.scanned === true,revision:Number.isSafeInteger(input.revision) ? input.revision ?? 0 : 0,
     selectionRevision:Number.isSafeInteger(input.selectionRevision) ? input.selectionRevision ?? 0 : 0,
     items:(input.items || []).filter(present),selectedItems:(input.selectedItems || []).filter(present),
     selectedURLs:[...new Set((input.selectedURLs || []).filter(present))],
     notices:(input.notices || []).filter(present),
-    ui:{...defaultUI(),...(input.ui || {}),excludeAdLike:input.ui?.excludeAdLike===true},jobs:(input.jobs || []).map(job=>({...job,
+    ui:restoreUI(input.ui),jobs:(input.jobs || []).map(job=>({...job,
       // Retries replace the attempt id, never the identity used by the durable
       // batch transfer ledger. Old job IDs are stable migration identities.
       logicalJobId:job.logicalJobId || job.id,

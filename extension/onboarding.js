@@ -159,16 +159,28 @@ function buildVisual(page) {
 
 /** @param {IntroOptions} [options] */
 export function createOnboardingController({
-  dialog: target = /** @type {HTMLDialogElement|null} */ (document.getElementById('onboarding')),
+  dialog: supplied,
   storage = defaultStorage(),
   onComplete = () => {},
 } = {}) {
-  if (!target) return null;
+  const target = supplied === undefined ? document.getElementById('onboarding') : supplied;
+  if (!target || typeof HTMLDialogElement === 'undefined' || !(target instanceof HTMLDialogElement)) return null;
   const dialog = target;
-
+  const back = dialog.querySelector('button#onboarding-back');
+  const skip = dialog.querySelector('button#onboarding-skip');
+  const next = dialog.querySelector('button#onboarding-next');
+  const dots = dialog.querySelector('#onboarding-dots');
+  const location = dialog.querySelector('#onboarding-sr-location');
+  const stage = dialog.querySelector('#onboarding-stage');
+  const heading = dialog.querySelector('#onboarding-heading');
+  const subtext = dialog.querySelector('#onboarding-subtext');
+  const visual = dialog.querySelector('#onboarding-visual');
+  const choices = dialog.querySelector('#onboarding-choices');
+  if (!(back instanceof HTMLButtonElement) || !(skip instanceof HTMLButtonElement) || !(next instanceof HTMLButtonElement)
+    || !dots || !location || !(stage instanceof HTMLElement) || !(heading instanceof HTMLElement)
+    || !subtext || !(visual instanceof HTMLElement) || !(choices instanceof HTMLElement)) return null;
+  const els = {back, skip, next, dots, 'sr-location':location, stage, heading, subtext, visual, choices};
   let state = loadOnboardingState(storage);
-  const els = Object.fromEntries(['back', 'skip', 'dots', 'sr-location', 'stage', 'heading', 'subtext', 'visual', 'choices', 'next']
-    .map(name => [name, dialog.querySelector(`#onboarding-${name}`)]));
 
   function render() {
     const page = PAGES[state.currentPage];

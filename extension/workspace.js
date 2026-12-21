@@ -1054,7 +1054,7 @@ try {
     if(state.batch?.destination==='directory'){batchDirectoryHandle=await getDirectory(`batch:${state.batch.id}`);if(batchDirectoryHandle)batchDirectoryPermission=await batchDirectoryHandle.queryPermission({mode:'readwrite'});}
     if(state.saveSettings)directoryHandle=await getDirectory(state.saveSettings.directoryKey || `session:${sessionId}`);
     else if(state.batch)directoryHandle=state.batch.destination==='directory'?(batchDirectoryHandle || await getDirectory(`session:${sessionId}`)):null;
-    else directoryHandle=await getDirectory(`session:${sessionId}`) || remembered?.handle;
+    else directoryHandle=await getDirectory(`session:${sessionId}`) || remembered?.handle || null;
     if(directoryHandle)directoryPermission=await directoryHandle.queryPermission({mode:'readwrite'});
   } catch(e){error(e);if(!state.saveSettings)throw e;}
   let sessionSettings=state.saveSettings;

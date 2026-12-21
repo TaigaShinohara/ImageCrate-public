@@ -108,3 +108,14 @@ test('null session entries do not hide valid candidates, history, or pending wor
   assert.deepEqual(restored.jobs.map(j=>j.id),['pending']);
   assert.equal(old.jobs.length,2);
 });
+
+test('invalid persisted filter values cannot escape into string and range controls', () => {
+  const state=sessionDefaults({id:'s',ui:{query:42,type:{},width:'wide',height:10,onlySelected:'false',filtersOpen:true}});
+  assert.equal(state.ui.query,'');
+  assert.equal(state.ui.type,'');
+  assert.equal(state.ui.width,0);
+  assert.equal(state.ui.height,10);
+  assert.equal(state.ui.onlySelected,false);
+  assert.equal(state.ui.filtersOpen,true);
+  assert.equal(state.scanned,false);
+});

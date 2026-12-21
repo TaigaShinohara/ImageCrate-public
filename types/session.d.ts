@@ -79,7 +79,7 @@ interface Batch extends Settings {
 interface RetiredOwner {owner:string; jobs?:string[]; blocked?:boolean}
 interface Session {
   id:string
-  tabId:number
+  tabId?:number
   workspaceTabId?:number
   url?:string
   title?:string
@@ -102,7 +102,7 @@ interface Session {
   sourceDocumentId?:string
   sourceEpoch?:number
 }
-type SessionInput = Partial<Session> & Pick<Session,'id'|'tabId'|'scanned'>
+type SessionInput = Partial<Omit<Session,'ui'>> & Pick<Session,'id'> & {ui?:unknown}
 interface ScanRequest {
   id:string
   sessionId:string

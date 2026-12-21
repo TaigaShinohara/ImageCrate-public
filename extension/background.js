@@ -104,15 +104,48 @@ function retireImageOwner(state,instance) {
 // Rewrite old stored paths before recovery starts, not just the values returned
 // to the UI. Failure keeps the gate closed and is retried by the next task.
 // The storage area also contains unrelated ledgers. Only expose workspace keys here.
-/** @param {string} [id] @returns {Promise<Record<string,SessionInput>>} */
+// A stored key must never be allowed to redirect updates to another workspace.
+/** @param {string} key @param {unknown} value @returns {value is SessionInput} */
+function isWorkspaceRecord(key, value) {
+  if (!value || typeof value !== 'object' || !('id' in value) || typeof value.id !== 'string'
+    || !value.id || key !== PREFIX + value.id) return false;
+  if ('tabId' in value && value.tabId !== undefined && !Number.isSafeInteger(value.tabId)) return false;
+  if ('workspaceTabId' in value && value.workspaceTabId != null && !Number.isSafeInteger(value.workspaceTabId)) return false;
+  for (const field of ['items','selectedItems','jobs','history','selectedURLs','notices','retiredImageOwners']) {
+    const records = Reflect.get(value,field);
+    if (records == null) continue;
+    if (!Array.isArray(records)) return false;
+    for (const record of records) {
+      if (record == null) continue;
+      if (field === 'selectedURLs' || field === 'notices') {
+        if (typeof record !== 'string') return false;
+      } else if (typeof record !== 'object' || Array.isArray(record)) return false;
+      else if (field === 'retiredImageOwners') {
+        if (typeof record.owner !== 'string' || (record.jobs != null && !Array.isArray(record.jobs))) return false;
+      } else if (field === 'items' || field === 'selectedItems') {
+        if (typeof record.url !== 'string' || (record.alt != null && typeof record.alt !== 'string')) return false;
+      } else if (record.url != null && typeof record.url !== 'string') return false;
+    }
+  }
+  return true;
+}
+
+/** @param {string} [id] */
 async function storedWorkspaces(id) {
+  let complete=true;
   const values = await chrome.storage.session.get(id === undefined ? null : PREFIX + id);
-  return Object.fromEntries(Object.entries(values).filter(([key,value]) =>
-    key.startsWith(PREFIX) && value != null).map(([key,value]) => [key, /** @type {SessionInput} */ (value)]));
+  /** @type {Record<string,SessionInput>} */
+  const records = {};
+  for (const [key,value] of Object.entries(values)) {
+    if (!key.startsWith(PREFIX) || value == null) continue;
+    if (isWorkspaceRecord(key,value)) records[key]=value;
+    else complete=false;
+  }
+  return {records,complete};
 }
 let privacyMigrationComplete=false;
 async function migrateSessionPrivacy() {
-  const stored=await storedWorkspaces();
+  const {records:stored}=await storedWorkspaces();
   for (const [key,state] of Object.entries(stored)) {
     if (!key.startsWith(PREFIX) || state == null || !needsSessionPrivacyMigration(state)) continue;
     const next=minimizeSessionPrivacy(state);
@@ -165,8 +198,8 @@ const save = async (state, extra = {}) => {
   scheduleImageCleanup(state);
 };
 /** @param {string} id */
-const load = async id => { const state=(await storedWorkspaces(id))[PREFIX + id]; return state ? normalizeManagedChromeOwnership(sessionDefaults(state)) : undefined; };
-const all = async () => Object.entries(await storedWorkspaces()).filter(([k,v]) => k.startsWith(PREFIX) && v != null).map(([,v])=>normalizeManagedChromeOwnership(sessionDefaults(v)));
+const load = async id => { const state=(await storedWorkspaces(id)).records[PREFIX + id]; return state ? normalizeManagedChromeOwnership(sessionDefaults(state)) : undefined; };
+const all = async () => Object.values((await storedWorkspaces()).records).map(v=>normalizeManagedChromeOwnership(sessionDefaults(v)));
 /** @param {Session} state */
 const hasPendingSubmission = state => state.jobs.some(job=>['queued','in_progress'].includes(job.status)
   && (job.submission && !hasDownloadId(job) || job.cancelRequested || !managed(state)&&hasDownloadId(job)));
@@ -271,6 +304,7 @@ async function releaseSourceFlight(request) {
 }
 /** @param {Session} state */
 function disposeScan(state) {
+  if (state.tabId === undefined) return;
   const cursor=state.scan?.pendingCursor || state.scan?.cursor || state.scan?.retryCursor;
   if (!cursor) return;
   // Disposal is best effort. A nonresponsive source must not hold the global
@@ -292,7 +326,7 @@ function disposeScan(state) {
 async function beginScan(state, continuation = false) {
   if (active(state)) throw new Error('保存処理が終わってから再スキャンしてください。');
   const tab = await liveTab(state.tabId);
-  if (!tab || tab.url !== state.url) { disposeScan(state); throw new Error('元ページが閉じられたか移動しました。そのページで拡張アイコンを押し直してください。'); }
+  if (state.tabId === undefined || !tab || tab.url !== state.url) { disposeScan(state); throw new Error('元ページが閉じられたか移動しました。そのページで拡張アイコンを押し直してください。'); }
   if (!/^https?:\/\//.test(tab.url ?? '')) throw new Error('通常のHTTP/HTTPSページで拡張アイコンを押してください。Chromeの設定・ストア等は取得できません。');
   if (tab.status==='loading') throw new Error('元ページを読み込み中です。読み込みが終わってから取得してください。');
   const sourceEpoch=state.sourceEpoch || 0;
@@ -988,7 +1022,10 @@ chrome.runtime.onMessage.addListener((message,sender,respond) => {
       case 'prune-directories': {
         // Keep the live batch/session set under the same mutation queue as save.
         // A page's startup snapshot may already be stale when another tab saves.
-        const sessions=await all();
+        const {records,complete}=await storedWorkspaces();
+        // An unreadable session may still own a folder. Leave cleanup for a later startup.
+        if (!complete) return {};
+        const sessions=Object.values(records).map(sessionDefaults);
         await pruneDirectories(['last',...sessions.flatMap(s=>[`session:${s.id}`,...(s.saveSettings?.directoryKey ? [s.saveSettings.directoryKey] : []),...(s.pendingDirectoryKey ? [s.pendingDirectoryKey] : []),...(s.batch?.id ? [`batch:${s.batch.id}`] : [])])]);
         return {};
       }
@@ -1020,7 +1057,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond) => {
         if (changed) await save(state);
         return state;
       }
-      case 'source': { const tab = await liveTab(state.tabId); if(!tab) throw new Error('元ページは閉じられています。'); await chrome.tabs.update(state.tabId,{active:true}); return {}; }
+      case 'source': { const tab = await liveTab(state.tabId); if(!tab || state.tabId === undefined) throw new Error('元ページは閉じられています。'); await chrome.tabs.update(state.tabId,{active:true}); return {}; }
       case 'save': {
         if (active(state)) throw new Error('保存処理中です。');
         if (!Array.isArray(message.urls) || message.urls.length > 500) throw new Error('保存できる画像は一度に500件までです。');
