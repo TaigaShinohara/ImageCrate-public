@@ -89,6 +89,7 @@ function releaseConverted(jobId){
  * @returns {Promise<K extends 'preview-access' ? boolean : K extends 'source'|'prune-directories' ? unknown : Session>}
  */
 async function send(type, extra = {}) {
+  if (!sessionId) throw new Error('作業情報が見つかりません。元ページから拡張を押し直してください。');
   /** @type {unknown} */
   const response = await chrome.runtime.sendMessage({type, sessionId, instance, ...extra});
   checkReply(type,sessionId,response);
