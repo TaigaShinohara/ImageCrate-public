@@ -163,7 +163,7 @@ try {
   const readyRemember = page => page.waitForFunction(()=>{
     const input=document.querySelector('#remember-destination');
     return input && !input.disabled && input.getAttribute('aria-busy')==='false'
-      && document.querySelector('#remember-destination-help').textContent.includes('現在の次回用設定:');
+      && document.querySelector('#remember-destination-help').textContent.match(/オフでも|適用中は/);
   });
   const setRemember = async (page, remember) => {
     // setChecked also samples before waiting for enabled. Wait for the actual
@@ -210,6 +210,7 @@ try {
   const pagedManager = await openWorkspace(source);
   const before = await stateFor(pagedManager);
   assert.equal(before.items.length, 500);
+  assert.match(await pagedManager.locator('#continuation-hint').innerText(),/一覧に追加.*古い候補.*選択は残ります/);
   await pagedManager.locator('.image-select').first().check(); await selectedCount(pagedManager, 1);
   const selectedBefore = await stateFor(pagedManager);
   await source.evaluate(() => document.querySelector('img').setAttribute('data-src', '/changed.svg'));
@@ -253,6 +254,10 @@ try {
   assert.match(await adManager.locator('#selection-hint').textContent(), /非表示の画像も保存/);
   assert.equal((await stateFor(adManager)).items.some(item=>item.detectedFormat),false,'source-only heuristic decisions do not depend on completed automatic previews');
   await adManager.locator('#view-selected').click();
+  for(const id of ['quick-ad-filter','reset-filters','select-visible','measure-refresh','dimension-note']) {
+    assert.equal(await adManager.locator('#'+id).isVisible(), false, id+' is suspended in selected view');
+  }
+  assert.equal(await adManager.locator('#clear').isVisible(), true);
   assert.equal(await adManager.locator('.card').count(), 2, 'selected view exposes both excluded selections');
   await waitState(adManager, { 'ui.view': 'selected', 'ui.excludeAdLike': true });
   const adSelection = (await stateFor(adManager)).selectedURLs;
@@ -323,6 +328,18 @@ try {
   assert.equal(await manager.locator(".scan-status.sr-only").count(), 1, "initial total remains a live announcement");
   assert.equal(await manager.locator('.image-select:checked').count(), 0);
   assert.equal(await manager.locator('#help').getAttribute('open'), null);
+  await manager.locator('#destination-change').click();
+  await readyRemember(manager);
+  assert.equal(await manager.locator('#directory-status').isVisible(),false);
+  assert.equal(await manager.locator('#choose-directory').isVisible(),true);
+  assert.ok(await manager.locator('#settings-done').evaluate(btn=>btn.getBoundingClientRect().bottom<=innerHeight));
+  await manager.locator('#destination-zip').check();
+  assert.equal(await manager.locator('#folder-label').innerText(),'ZIPファイル名');
+  assert.equal(await manager.locator('#folder-conflict').isVisible(),false);
+  assert.equal(await manager.locator('#directory-status').isVisible(),false);
+  await manager.locator('#destination-downloads').check();
+  assert.equal(await manager.locator('#folder-conflict').isVisible(),true);
+  await closeSettings(manager);
   await manager.locator('#filters > summary').click();
   await manager.locator('#width').fill('1000');await manager.locator('#width').dispatchEvent('change');
   assert.equal(await manager.locator(`.card[data-url="${origin}/held-high.svg"]`).count(), 1, 'unknown dimensions remain visible under a minimum width');
@@ -344,7 +361,31 @@ try {
   await manager.locator('#reset-filters').click();
 
   // Responsive URLs remain separately inspectable and explicitly selectable.
-  const variantCard = manager.locator('.card').filter({ has: manager.locator('.preview-open').filter({ hasText: /他\d+候補/ }) }).first();
+  const variantCard = manager.locator('.card').filter({ has: manager.locator('.variant-count').filter({ hasText: /他\d+候補/ }) }).first();
+  assert.match(await variantCard.locator('.preview-open').getAttribute('aria-label'),/他\d+候補/);
+  for (const width of [320,390,481,500]) {
+    await manager.setViewportSize({width,height:800});
+    const box = variantCard.locator('.image-select');
+    await variantCard.evaluate(card=>card.scrollIntoView({block:'center'}));
+    const rect = await box.boundingBox();
+    const zoomRect = await variantCard.locator('.zoom-target').boundingBox();
+    assert.ok(zoomRect.x - rect.x - rect.width >= 18, 'separate 44px hit areas');
+    await manager.mouse.click(rect.x+rect.width-5,rect.y+rect.height/2);
+    await selectedCount(manager,1);
+    assert.equal(await box.isChecked(),true);
+    assert.equal(await manager.locator('#image-preview').isVisible(),false);
+    await box.press('Space');
+    await selectedCount(manager,0);
+    for (const target of ['.variant-count','.zoom-target']) {
+      await variantCard.locator(target).click();
+      await manager.waitForSelector('#image-preview[open]');
+      assert.equal(await manager.locator('#preview-variants button').count(),2);
+      await manager.keyboard.press('Escape');
+      await manager.waitForFunction(()=>document.activeElement.matches('.preview-open'));
+      await selectedCount(manager,0);
+    }
+  }
+  await manager.setViewportSize({width:1280,height:900});
   const returnURL = await variantCard.getAttribute('data-url');
   await variantCard.locator('.preview-open').click();
   await manager.waitForFunction(() => document.querySelector('#image-preview').open);
@@ -414,6 +455,8 @@ try {
   assert.equal(await manager.locator('#width').inputValue(), '1000');
   assert.deepEqual((await stateFor(manager)).selectedURLs, selectedURLs);
   await manager.locator('#view-all').click();
+  assert.equal(await manager.getByRole('button',{name:'条件をリセット',exact:true}).count(),1);
+  assert.equal(await manager.locator('#empty #reset-filters').count(),1);
   assert.equal(await manager.locator('.card').count(), 0, 'all view restores the suspended filters');
   await manager.locator('#reset-filters').click();
   checked('selection and view survive reload; selected view suspends and restores filters');
@@ -604,7 +647,7 @@ try {
   await staleManager.waitForFunction(()=>!document.querySelector('#settings-done').disabled && !document.querySelector('#settings-error').hidden);
   assert.equal(await staleManager.locator('#save-settings').evaluate(dialog=>dialog.open),true,'conflicting policy is not reported as applied');
   assert.match(await staleManager.locator('#settings-error').textContent(),/別の作業で変更/);
-  assert.match(await staleManager.locator('#remember-destination-help').textContent(),/現在の次回用設定: OFF/);
+  assert.match(await staleManager.locator('#remember-destination-help').textContent(),/適用中はオフ/);
   assert.deepEqual(await rememberSnapshot(manager),latestOff,'explicit stale policy change preserves the latest OFF transaction');
   await closeSettings(staleManager);await staleManager.close();await staleSource.close();
   await manager.locator('#destination-change').click();await setRemember(manager,true);await closeSettings(manager,'#settings-done');

@@ -30,9 +30,11 @@ test('delivery completes only after a successful share', async () => {
   delivery.done.then(value => { settled = value; });
   await delivery.attempt(); await delivery.attempt();
   assert.equal(settled, undefined);
+  assert.equal(delivery.method, null);
   assert.deepEqual(states, ['working','cancelled','working','blocked']);
   await delivery.attempt();
   assert.equal(await delivery.done, true);
+  assert.equal(delivery.method, 'share');
 });
 
 test('a download waits for confirmation and a stop releases it as unsaved', async () => {
@@ -45,5 +47,6 @@ test('a download waits for confirmation and a stop releases it as unsaved', asyn
   assert.equal(released, 1, 'only the superseded URL is released');
   controller.abort();
   assert.equal(await delivery.done, false);
+  assert.equal(delivery.method, null);
   assert.equal(released, 2);
 });

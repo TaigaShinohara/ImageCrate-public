@@ -32,11 +32,13 @@ export async function readOriginalBlob(url, filename, options = {}) {
 // Resolves `done` with true only once the file was handed over: the share sheet
 // reported success, or the user confirmed an unobservable browser download.
 export function createZipDelivery({blob, filename, signal, onState = () => {}, deliver = shareOrDownloadZip}) {
-  let settle, busy = false, finished = false, download = null;
+  let settle, busy = false, finished = false, download = null, method = null;
   const done = new Promise(resolve => { settle = resolve; });
-  const finish = delivered => {
+  const finish = result => {
     if (finished) return;
     finished = true;
+    method = result;
+    const delivered = method !== null;
     signal?.removeEventListener('abort', stop);
     // A confirmed download may still be reading its URL, so only release it
     // later. A discarded one is released immediately.
@@ -45,7 +47,7 @@ export function createZipDelivery({blob, filename, signal, onState = () => {}, d
     if (owned) { if (delivered) setTimeout(owned.release, 60000); else owned.release(); }
     settle(delivered);
   };
-  const stop = () => finish(false);
+  const stop = () => finish(null);
   signal?.addEventListener('abort', stop, {once:true});
   if (signal?.aborted) stop();
   return {
@@ -63,13 +65,14 @@ export function createZipDelivery({blob, filename, signal, onState = () => {}, d
           download?.release();
           download = result;
           onState('downloaded');
-        } else if (result.ok) finish(true);
+        } else if (result.ok && result.method === 'share') finish('share');
         else onState(result.aborted ? 'cancelled' : 'blocked');
       } catch (error) {
         if (!finished) onState('failed', error);
       } finally { busy = false; }
     },
-    confirm() { if (download) finish(true); },
+    confirm() { if (download) finish('download'); },
+    get method() { return method; },
     get downloaded() { return Boolean(download); }
   };
 }
