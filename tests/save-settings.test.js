@@ -49,6 +49,11 @@ test('optional access includes only concrete image hosts, with no query, path, w
     ['https://cdn.test/*','http://localhost/*']);
 });
 
+test('no save batch requires no workspace, whether omitted or explicitly null', () => {
+  assert.equal(requiresWorkspace(),false);
+  assert.equal(requiresWorkspace(null),false);
+});
+
 test('format settings, filename suffixes and workspace ownership agree', () => {
   for(const format of ['jpg','png','webp']) {
     const settings=saveSettings({format});
