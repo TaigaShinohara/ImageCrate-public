@@ -366,6 +366,21 @@ try {
     await openSaveSettings();await manager.locator('#folder-name').fill('次の保存先');await closeSaveSettings();
     assert.match(await manager.locator('#batch-destination').textContent(),/停止と再試行/);
     assert.equal((await readImageSession()).batch.id,stoppedBatchId,'changing settings keeps the batch ID');
+    // One expired grant, then reconnect using the original OPFS handle.
+    await manager.evaluate(()=>{
+      const proto=FileSystemHandle.prototype,original=proto.queryPermission;
+      proto.queryPermission=function(options) {
+        proto.queryPermission=original;
+        return Promise.resolve('prompt');
+      };
+    });
+    await manager.locator('#retry').click();
+    await manager.waitForFunction(()=>document.querySelector('#retry').textContent==='今回の保存先へ再接続');
+    assert.match(await manager.locator('#save-error').innerText(),/「今回の保存先へ再接続」/);
+    await manager.locator('#retry').click();
+    await manager.waitForFunction(()=>document.querySelector('#retry').textContent==='中断1件を再試行');
+    assert.match(await manager.locator('#save-status').innerText(),/「中断1件を再試行」/);
+    assert.equal((await readImageSession()).jobs[0].status,'interrupted','reconnecting alone does not start a save');
     await manager.locator('#retry').click();
     await waitForImageSession(current=>current.jobs[0]?.status==='complete');
     const retriedState=await readImageSession();

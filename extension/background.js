@@ -960,6 +960,8 @@ chrome.runtime.onMessage.addListener((message,sender,respond) => {
           job.status = update.status;
           for (const key of ['bytesReceived','totalBytes']) if (Number.isFinite(update[key]) && update[key] >= 0) job[key] = update[key];
           if (typeof update.filename === 'string' && !/[\\/]/.test(update.filename)) job.filename = update.filename.slice(0,240);
+          // Retry may deliver a later ZIP by another route. Keep the outcome per image.
+          if (state.batch.destination === 'zip' && job.status === 'complete' && update.zipShared === true) job.zipShared=true;
           if (typeof update.typeKnown === 'boolean') job.typeKnown=update.typeKnown;
           if (typeof update.mime === 'string' && update.mime.length < 120) job.mime=update.mime;
           if (typeof update.filename === 'string' && !/[\\/]/.test(update.filename)) job.actualFilename=actualFilenameBasename(update.filename);

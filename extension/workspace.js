@@ -102,7 +102,6 @@ function renderFilterState(filters) {
   const quickAd=$('quick-ad-filter');
   if(quickAd){quickAd.setAttribute('aria-pressed',String(filters.excludeAdLike===true));quickAd.dataset.active=String(filters.excludeAdLike===true);}
   $('filter-count').textContent=conditions.length;$('filter-count').hidden=!conditions.length;
-  $('reset-filters').hidden=!conditions.length && !filters.query;
   $('active-filters').hidden=!conditions.length;
   updateResetButtons();
   const previousChip=document.activeElement?.closest('.filter-chip');
@@ -156,7 +155,7 @@ function isBusy() { return loading || requestPending || managedRunning || closin
 function jobFor(url) { return jobByUrl.get(url); }
 function jobLabel(job) {
   if (!job) return '';
-  if (job.status === 'complete') return `${t('保存完了')}${job.typeKnown===false?` · ${t('形式不明')}`:''}${job.actualFilename?' · '+job.actualFilename.split(/[\\/]/).pop():''}`;
+  if (job.status === 'complete') return `${job.zipShared?t('共有済み'):t('保存完了')}${job.typeKnown===false?` · ${t('形式不明')}`:''}${job.actualFilename?' · '+job.actualFilename.split(/[\\/]/).pop():''}`;
   if (job.status === 'interrupted') return `${t('中断')} · ${job.error ? tr(job.error) : t('再試行できます')}`;
   if (job.status === 'queued') return t('順番待ち');
   if (zipStaged.has(job.id)) return t('ZIPに追加済み · 保存待ち');
@@ -215,11 +214,18 @@ function updateSummary() {
   $('scan').disabled=busy;$('next-page').disabled=busy;$('continuation-hint').hidden=!state.scan?.hasMore;
   document.body.dataset.loading=String(loading);
   $('grid').setAttribute('aria-busy',String(loading));
-  $('batch').textContent=batch.total ? `${t('今回 {total}件中 {complete}件保存完了 · {interrupted}件中断',batch)}${batch.active ? t(' · {n}件処理中',{n:batch.active}) : ''}` : '';
+  const shared=state.jobs.filter(job=>job.status==='complete' && job.zipShared).length;
+  const counts={...batch,shared,saved:batch.complete-shared};
+  const result=shared
+    ? counts.saved
+      ? t('{total}件中 {shared}件共有済み · {saved}件保存完了 · {interrupted}件中断',counts)
+      : t('{total}件中 {shared}件共有済み · {interrupted}件中断',counts)
+    : t('今回 {total}件中 {complete}件保存完了 · {interrupted}件中断',batch);
+  $('batch').textContent=batch.total ? result+(batch.active ? t(' · {n}件処理中',{n:batch.active}) : '') : '';
   $('batch-panel').hidden=!batch.total;
   $('batch-progress').max=batch.total || 1;
   $('batch-progress').value=batch.complete + batch.interrupted + state.jobs.filter(job=>job.status==='in_progress'&&zipStaged.has(job.id)).length;
-  $('batch-progress').setAttribute('aria-valuetext',t('{total}件中 {complete}件保存完了、{interrupted}件中断',batch));
+  $('batch-progress').setAttribute('aria-valuetext',$('batch').textContent);
   $('footer').dataset.batchState=batch.active ? 'active' : batch.interrupted ? 'interrupted' : batch.total ? 'complete' : '';
   $('cancel').hidden=!batch.active;
   $('retry').hidden=!batch.interrupted || batch.active > 0;
@@ -237,8 +243,8 @@ function updateSummary() {
     }
     $('selection').textContent=`${t('選択{n}件',{n:selected.size})}${hidden ? t(' · 非表示{n}件を含む',{n:hidden}) : ''}`;
     $('footer').dataset.selected=String(selected.size > 0);
-    $('selection-hint').textContent=hidden ? t('非表示の画像も保存します') : selected.size ? '' : t(onboardingHint || '画像を選んでください');
     const failedScope=state.ui?.saveScope==='failed' && state.ui.failedBatchId===state.batch?.id;
+    $('selection-hint').textContent=failedScope ? '' : hidden ? t('非表示の画像も保存します') : selected.size ? '' : onboardingHint ? t(onboardingHint) : batch.total ? '' : t('画像を選んでください');
     $('recovery-summary').hidden=!failedScope;$('recovery-cancel').hidden=!failedScope;
     $('recovery-summary').textContent=t('中断した{n}件を新しい保存先・形式で保存します。通常の選択{selected}件は保持します。',{n:batch.interrupted,selected:selected.size});
     $('save-label').textContent=failedScope?t('中断{n}件を新しく保存',{n:batch.interrupted}):t('選択{n}件を保存',{n:selected.size});
@@ -323,7 +329,7 @@ async function jobAction(type) {
     try {
       batchDirectoryPermission=await permission;
       if(batchDirectoryPermission !== 'granted') throw new Error('今回の保存先への書き込みが許可されませんでした。中断分はそのまま残っています。');
-      saveStatus(t('今回の保存先への書き込みを許可しました。「中断分を再試行」で保存を再開できます。'));
+      saveStatus(t('書き込みを許可しました。「中断{n}件を再試行」で再開できます。',{n:summarizeJobs(state.jobs).interrupted}));
     } catch(e) {saveError(e);} finally {requestPending=false;updateSummary();}
     return;
   }
@@ -336,7 +342,7 @@ async function jobAction(type) {
       handle=batchDirectoryHandle;
       if(!handle) throw new Error('今回の保存先を復元できません。保存先を選び直し、画像を選択して新しく保存してください。');
       batchDirectoryPermission=await handle.queryPermission({mode:'readwrite'});
-      if(batchDirectoryPermission !== 'granted') throw new Error('今回の保存先への書き込み許可が必要です。もう一度「中断分を再試行」を押して許可を確認してください。');
+      if(batchDirectoryPermission !== 'granted') throw new Error('「今回の保存先へ再接続」で書き込みを許可してください。');
     }
     applyState(await send(type));
     if(managed) {requestPending=false;await runManagedBatch(handle);}
@@ -347,7 +353,12 @@ function requestImageAccess(urls) {
   const origins=permissionOrigins(urls);
   return origins.length ? chrome.permissions.request({origins}) : Promise.resolve(true);
 }
-function settingsError(message) {$('settings-error').textContent=message instanceof Error?publicError(message):tr(message);$('settings-error').hidden=false;}
+function settingsError(message) {
+  const error=$('settings-error');
+  error.textContent=message instanceof Error?publicError(message):tr(message);
+  error.hidden=false;
+  if($('save-settings').open)error.scrollIntoView({block:'nearest'});
+}
 async function readRememberPreference(generation, preserveDraft=false) {
   rememberLoading=true;renderDestination();
   try {
@@ -366,7 +377,7 @@ function openSettings() {
   draftRememberPolicy=null;draftRemember=true;rememberLoading=true;
   $('settings-description').textContent=t('設定を適用した後、一覧で保存してください。');
   $('folder-name').value=draft.folderName;$('output-format').value=draft.format || 'original';$('settings-error').hidden=true;
-  $('save-settings').showModal();renderDestination();
+  $('save-settings').showModal();$('save-settings').scrollTop=0;renderDestination();
   readRememberPreference(settingsGeneration);
 }
 function cancelSettings() {
@@ -416,8 +427,8 @@ function renderDestination() {
   if(!settings || !state)return;
   const applied=saveSettings(settings,state.title);$('destination-summary').textContent=destinationLabel(applied);$('destination-summary').title=destinationLabel(applied);
   $('format-summary').textContent=formatLabel(applied.format);
-  $('directory-warning').hidden=!requiresWorkspace(applied);
-  $('directory-warning').textContent=applied.destination==='zip'?t('ZIPファイルを作成して保存します。処理中はこのタブを開いたままにしてください。'):applied.format!=='original'?t('画像を変換して保存します。処理中はこのタブを開いたままにしてください。'):t('選択したフォルダへ保存します。保存中はこのタブを開いたままにしてください。');
+  $('directory-warning').hidden=!requiresWorkspace(applied) || (applied.destination==='zip' && !selected.size && !managedRunning && !state.jobs.some(job=>job.status!=='complete'));
+  $('directory-warning').textContent=applied.destination==='zip'?t('ZIPを保存・共有するまで、このタブを開いたままにしてください。'):applied.format!=='original'?t('画像を変換して保存します。処理中はこのタブを開いたままにしてください。'):t('選択したフォルダへ保存します。保存中はこのタブを開いたままにしてください。');
   $('destination-change').disabled=isBusy();
   $('batch-destination').textContent=state.batch?t('今回の保存先: {destination}',{destination:destinationLabel(state.batch)}):'';
   $('batch-destination').title=$('batch-destination').textContent;
@@ -425,15 +436,23 @@ function renderDestination() {
   if(!draft)return;
   const resolved=saveSettings(draft,state.title),custom=draft.destination==='directory',zipping=draft.destination==='zip',converting=resolved.format!=='original';
   $('destination-preview').textContent=destinationLabel(resolved);
+  $('folder-label').textContent=zipping?t('ZIPファイル名'):t('まとめるフォルダ名');
+  $('folder-conflict').hidden=zipping;
   $('destination-downloads').checked=!custom&&!zipping;$('destination-directory').checked=custom;$('destination-zip').checked=zipping;
   $('remember-destination').checked=draftRemember;
-  $('remember-destination-help').textContent=rememberLoading?t('次回用の保存先設定を読み込んでいます…'):!draftRememberPolicy?t('次回用の保存先設定を読み込めませんでした。設定を開き直してください。'):t('現在の次回用設定: {value}。オフにすると次回の保存先を忘れます。この作業の再読み込みや再開には保存先を保持します。',{value:draftRememberPolicy.remember?'ON':'OFF'});
+  $('remember-destination-help').textContent=rememberLoading?t('保存先の設定を読み込んでいます…')
+    : !draftRememberPolicy?t('保存先の設定を読み込めませんでした。設定を開き直してください。')
+    : draftRemember!==draftRememberPolicy.remember
+      ? t('適用中は{value}です。変更は「設定を適用」で確定します。',{value:draftRememberPolicy.remember?t('オン'):t('オフ')})
+      : t('オフでも、この作業の再開時には保存先を覚えています。');
   $('remember-destination').setAttribute('aria-busy',String(rememberLoading));
   const folderPicker=Boolean(window.showDirectoryPicker);
   $('chosen-directory').textContent=!folderPicker?t('このブラウザはフォルダの指定に対応していません。ZIPファイルで保存してください。'):draftHandle?t('選択した「{name}」',{name:draftHandle.name}):t('フォルダを選んで保存');
   $('downloads-caption').textContent=hasChromeDownloads()?t('ImageCrateフォルダの中に保存'):t('このブラウザでは使えません。ZIPファイルで保存してください。');
+  $('directory-option').hidden=!draftHandle && !custom;
   $('choose-directory').hidden=!folderPicker;
-  $('directory-status').textContent=!folderPicker?'':!draftHandle?t('保存するフォルダを選んでください。'):draftPermission==='granted'?t('このフォルダに保存できます。'):t('保存前にフォルダへの書き込み許可を確認してください。');
+  $('choose-directory').textContent=draftHandle?t('別のフォルダを選ぶ'):t('フォルダを選ぶ');
+  $('directory-status').textContent=!custom || !folderPicker?'':!draftHandle?t('保存するフォルダを選んでください。'):draftPermission==='granted'?t('このフォルダに保存できます。'):t('保存前にフォルダへの書き込み許可を確認してください。');
   $('directory-reconnect').hidden=!custom || !draftHandle || draftPermission==='granted';$('directory-details').hidden=!custom || converting;
   $('format-details').hidden=!converting;$('format-help').hidden=converting;
   $('format-details').textContent=[t('アニメーションは最初の1コマの静止画になります。複雑なSVG・AVIFなど、安全に検査できない画像は変換せず、元形式で保存できます。'),resolved.format==='jpg'?t('JPEGの透明部分は白背景です。'):t('透明部分は保持します。'),t('変換は付属情報の完全な除去や匿名化を保証するものではありません。画像の配信元へのアクセス許可を確認する場合があります。処理中はこのタブを開いたままにしてください。')].join(locale==='ja'?'':' ');
@@ -481,7 +500,7 @@ async function managedState(type,extra={},operation) {
   try{return await operation.wait(pending);}finally{if(owned)operation.dispose();}
 }
 // Keeps the finished ZIP until it is handed over or the user stops. Returns
-// whether the staged images may be reported as saved.
+// the actual delivery method, or null if no handoff took place.
 async function deliverZip(blob,filename,count,signal) {
   const sharing=canShareFiles();
   const messages={
@@ -501,7 +520,7 @@ async function deliverZip(blob,filename,count,signal) {
   saveStatus(messages.ready);
   // A download needs no activation. Sharing does, and a long save outlives it.
   if(!signal.aborted&&(!sharing||navigator.userActivation?.isActive))void delivery.attempt();
-  try {return await delivery.done;}
+  try {await delivery.done;return delivery.method;}
   finally {zipDelivery=null;$('zip-delivery').hidden=true;saveStatus('');}
 }
 async function runManagedBatch(handle) {
@@ -670,19 +689,24 @@ async function runManagedBatch(handle) {
     }
     await updates;
     if(zipArchive) {
-      let delivered=false;
+      let delivered=null;
       if(zipStaged.size && !controller.signal.aborted) {
         updateSummary();
         delivered=await deliverZip(zipArchive.generate(),`${batch.folderName || 'ImageCrate'}.zip`,zipStaged.size,controller.signal);
       }
       if(delivered) {
-        const saved=[...zipStaged.values()];zipStaged.clear();
+        const shared=delivered==='share';
+        const saved=[...zipStaged.values()].map(job=>({...job,zipShared:shared}));
+        zipStaged.clear();
         await managedState('managed-update',{batchId,updates:saved});
-        if(zipFull)await managedState('zip-continue',{batchId});
-        saveStatus(`${t('ZIPファイル（{count}件）を保存しました。',{count:saved.length})}${zipFull?t('容量の上限を超える{count}件は「中断分を再試行」で次のZIPに保存できます。',{count:zipFull}):''}`);
+        if(zipFull) {
+          await managedState('zip-continue',{batchId});
+          await interruptManagedJobs('1つのZIPの容量上限に達しました。このZIPに入らなかった画像は、再試行で次のZIPに保存できます。');
+        }
+        const receipt=shared?t('ZIPを共有先に渡しました（{count}件）。',{count:saved.length}):t('ZIPを保存しました（{count}件）。',{count:saved.length});
+        saveStatus(receipt+(zipFull?t('残りは「中断{n}件を再試行」で次のZIPにまとめられます。',{n:summarizeJobs(state.jobs).interrupted}):''));
       }
       if(!delivered) await interruptManagedJobs(controller.signal.aborted?'停止しました。中断分を再試行できます。':'ZIPに保存できませんでした。中断分を再試行できます。');
-      else if(zipFull) await interruptManagedJobs('1つのZIPの容量上限に達しました。このZIPに入らなかった画像は、再試行で次のZIPに保存できます。');
     }
     if(controller.signal.aborted) await interruptManagedJobs('停止しました。中断分を再試行できます。');
   } catch(e) {const reason=e.name==='NotFoundError'?'保存先フォルダが見つかりません。保存先を選び直して、中断分を新しい保存として準備してください。':publicError(e);saveError(new Error(reason));await interruptManagedJobs(reason).catch(()=>{});}

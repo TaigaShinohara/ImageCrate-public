@@ -16,10 +16,11 @@ await forceUILanguage(extension);
 const workerPath=join(extension,'background.js');await writeFile(workerPath,(await readFile(workerPath,'utf8'))+'\nglobalThis.__openWorkspace=openWorkspace;\n');
 const manifest=JSON.parse(await readFile(join(extension,'manifest.json'),'utf8'));
 manifest.host_permissions=['http://127.0.0.1/*'];await writeFile(join(extension,'manifest.json'),JSON.stringify(manifest));
+let empty=true;
 const server=createServer((req,res)=>{
   if(req.url.endsWith('.svg')) {
     res.setHeader('Content-Type','image/svg+xml');
-    if(req.url==='/empty.svg')return res.end();
+    if(empty&&req.url==='/empty.svg')return res.end();
     return res.end('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#566ac4"/></svg>');
   }
   res.setHeader('Content-Type','text/html');res.end('<!doctype html><title>ZIP fixture</title><img src="/red.svg"><img src="/blue.svg"><img src="/empty.svg">');
@@ -91,9 +92,16 @@ try {
   await shareMode('ok');await manager.locator('#zip-deliver').click();await idle();
   assert.deepEqual(await statuses(),['complete','complete']);
   assert.equal((await session()).selectedURLs.length,0);
-  assert.match(await manager.locator('#save-status').textContent(),/2件.*保存しました/);
+  assert.match(await manager.locator('#save-status').textContent(),/共有先に渡しました.*2件/);
+  assert.match(await manager.locator('#batch').innerText(),/2件共有済み/);
+  assert.doesNotMatch(await manager.locator('#batch-progress').getAttribute('aria-valuetext'),/保存完了/);
+  assert.equal(await manager.locator('.item-status').filter({hasText:'共有済み'}).count(),2);
   const shared=await manager.evaluate(()=>window.__share.calls.at(-1));
   assert.equal(entries(shared.bytes).length,2,'the shared ZIP holds both images');
+
+  await manager.reload();
+  await manager.waitForFunction(()=>document.querySelector('#batch').textContent.includes('2件共有済み'));
+  assert.equal(await manager.locator('.item-status').filter({hasText:'共有済み'}).count(),2);
 
   // Stop while the ZIP is waiting: nothing is lost, selection stays.
   await shareMode('cancel');await select(['red.svg','blue.svg']);
@@ -103,7 +111,7 @@ try {
   assert.equal((await session()).selectedURLs.length,2);
 
   // Reload while waiting: same, and the batch can be retried.
-  await select(['red.svg']);await manager.locator('#save').click();await waiting();
+  await select(['blue.svg']);await manager.locator('#save').click();await waiting();
   manager.once('dialog',dialog=>dialog.accept());
   await manager.reload();await manager.waitForFunction(()=>document.querySelector('#message').textContent.includes('前回の取得結果'));
   assert.deepEqual(await statuses(),['interrupted']);
@@ -124,11 +132,28 @@ try {
   await manager.locator('#zip-confirm').click();await idle();
   assert.deepEqual(await statuses(),['complete']);
 
+  assert.match(await manager.locator('#save-status').textContent(),/ZIPを保存しました.*1件/);
+  assert.match(await manager.locator('#batch').innerText(),/1件保存完了/);
+  assert.equal(await manager.locator('.item-status').filter({hasText:'保存完了'}).count(),1);
+
   // An empty response is a failure, not an empty ZIP entry.
   await select(['empty.svg']);await manager.locator('#save').click();await idle();
   assert.deepEqual(await statuses(),['interrupted']);
   assert.match((await session()).jobs[0].error,/空/);
   assert.equal(await manager.locator('#zip-deliver').isVisible(),false);
+
+  // A later ZIP in one batch can use a different handoff method.
+  await shareMode('ok');await select(['red.svg','empty.svg']);
+  await manager.locator('#save').click();await idle();
+  assert.deepEqual(await statuses(),['complete','interrupted']);
+  empty=false;
+  await shareMode('unsupported');
+  const retryDownload=manager.waitForEvent('download');
+  await manager.locator('#retry').click();await retryDownload;await waiting();
+  await manager.locator('#zip-confirm').click();await idle();
+  assert.match(await manager.locator('#batch').innerText(),/1件共有済み.*1件保存完了/);
+  assert.match(await manager.locator('#batch-progress').getAttribute('aria-valuetext'),/1件共有済み.*1件保存完了/);
+  assert.match(await manager.locator('.card').filter({hasText:'blue.svg'}).locator('.item-status').innerText(),/共有済み/,'older shared images retain the handoff method in history');
 
   // Errors from the footer's save button are shown next to it.
   await manager.evaluate(()=>{chrome.permissions.request=async()=>false;});

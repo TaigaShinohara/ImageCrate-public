@@ -172,7 +172,8 @@ export class Gallery {
     } else {
       for(const meta of document.querySelectorAll('[data-dimensions]'))if(meta.dataset.dimensions===url)meta.textContent=dimsText;
     }
-    if(Number($('width').value)||Number($('max-width')?.value)||Number($('height').value)||Number($('max-height')?.value)||$('exclude-ad-like').checked)$('measure-refresh').hidden=false;
+    const measuring=Number($('width').value)||Number($('max-width')?.value)||Number($('height').value)||Number($('max-height')?.value)||$('exclude-ad-like').checked;
+    if(this.mode!=='selected' && measuring)$('measure-refresh').hidden=false;
     if(this.viewerURL===url){
       const item=this.item(url);
       if(item)$('preview-meta').textContent=this.description(this.effective(item));
@@ -188,11 +189,20 @@ export class Gallery {
     return !host?t('この画像はプレビューに対応していません。'):this.previewsPaused?t('プレビューは一時停止中です。'):t('プレビューを読み込みます…');
   }
   showPreviewConsent(binding,show){
+    const jump=binding.kind==='thumbnail'&&binding.needsPermission;
     if(binding.button){
+      binding.button.removeAttribute('aria-controls');
       binding.button.hidden=!show;binding.button.disabled=!binding.host||!this.previews||binding.requesting||binding.pending||this.previewsPaused||binding.needsPermission&&this.permissionRequests.has(binding.host.key);
       binding.button.children[0].textContent=!binding.host?t('プレビュー非対応'):binding.needsPermission?t('アクセスを許可して表示'):t('再試行');
       binding.button.setAttribute('aria-label',binding.host?t(binding.needsPermission?'{host} のプレビューへのアクセスを許可して表示':'{host} のプレビューを再試行',{host:binding.host.label}):t('この画像はプレビューできません'));
-      if(binding.needsPermission&&binding.details&&binding.host){
+      if(jump){
+        const row=this.permissionRows.get(binding.host.key);
+        binding.button.children[0].textContent=t('許可範囲を確認');
+        binding.button.title=binding.host.label;
+        binding.button.setAttribute('aria-label',t('{host} の許可範囲を確認',{host:binding.host.label}));
+        binding.button.removeAttribute('aria-describedby');
+        if(row)binding.button.setAttribute('aria-controls',row.element.id);
+      }else if(binding.needsPermission&&binding.details&&binding.host){
         binding.button.setAttribute('aria-describedby',binding.details.id);
         binding.button.title=t('{host} の画像を取得します。サイトの許可は同じホストの全パス・ポートに適用されます。',{host:binding.host.label});
       }else{
@@ -200,7 +210,7 @@ export class Gallery {
         binding.button.title=binding.host?t('{host} の画像を再取得します。',{host:binding.host.label}):t('この画像は安全にプレビューできません');
       }
     }
-    if(binding.details)binding.details.hidden=!show||!binding.host||!binding.needsPermission;
+    if(binding.details)binding.details.hidden=jump||!show||!binding.host||!binding.needsPermission;
   }
   updatePermissionSummary(){
     const panel=$('preview-access'),list=$('preview-access-origins');if(!panel||!list||!this.permissionURLs)return;
@@ -219,19 +229,31 @@ export class Gallery {
       if(!row){
         const element=node('div','preview-access-item'),info=node('div','preview-access-info');element.dataset.host=key;
         const source=node('p','preview-access-source'),scope=node('p','preview-access-scope'),message=node('p','preview-access-message');
-        scope.id=`preview-access-scope-${++this.previewSequence}`;message.setAttribute('role','status');
-        scope.textContent=t('この配信元の全パス・全ポートへのアクセスが対象です。別サイトの画像のプレビューにはログイン状態を使いません。保存では使うことがあります。');
+        element.id=`preview-access-item-${++this.previewSequence}`;scope.id=`preview-access-scope-${this.previewSequence}`;message.setAttribute('role','status');
+        scope.textContent=t('同じ配信元のプレビューも表示します。許可は全パス・全ポートが対象です。別サイトの画像はログイン状態を使わずに表示します。保存時は使うことがあります。');
         const button=node('button','secondary preview-access-grant');button.type='button';button.dataset.host=key;
-        button.append(icon('eye'),node('span',null,t('この配信元の画像を表示')));
+        button.append(icon('eye'),node('span',null,t('許可して画像を表示')));
         button.setAttribute('aria-describedby',scope.id);info.append(source,scope,message);element.append(info,button);list.append(element);
         row={element,source,message,button};this.permissionRows.set(key,row);
+        button.onblur=()=>{row.fromCard=null;};
       }
       const origins=[...group.origins].join(locale==='ja'?'、':', ');
-      row.source.textContent=t('配信元: {origins}（プレビュー待ち{count}件）',{origins,count:group.count});
-      row.button.setAttribute('aria-label',t('{origins} の画像を表示',{origins}));
+      row.source.textContent=t('配信元: {origins}（{count}件）',{origins,count:group.count});
+      row.button.setAttribute('aria-label',t('{origins} へのアクセスを許可して画像を表示',{origins}));
       row.button.disabled=this.previewsPaused||this.busy||this.permissionRequests.has(key);
-      row.button.onclick=()=>{void this.requestHostPreviews(group.url,row.button);};
-      const message=this.permissionRequests.has(key)?t('Chromeのアクセス許可を確認しています…'):this.permissionMessages.get(key)||'';
+      row.button.onclick=()=>{
+        const fromCard=row.fromCard;
+        row.fromCard=null;
+        void this.requestHostPreviews(group.url,row.button).then(allowed=>{
+          if(document.activeElement!==$('gallery-heading'))return;
+          const target=allowed?fromCard?.querySelector('.image-select'):row.button;
+          if(target?.isConnected&&!target.disabled){
+            target.focus({preventScroll:true});
+            target.scrollIntoView({block:'center'});
+          }
+        });
+      };
+      const message=this.permissionRequests.has(key)?t('アクセス許可を確認しています…'):this.permissionMessages.get(key)||'';
       if(row.message.textContent!==message)row.message.textContent=message;
       row.message.hidden=!message;
     }
@@ -250,7 +272,7 @@ export class Gallery {
     this.updatePermissionSummary();
     for(const binding of this.previewBindings)if(binding.host?.key===host.key)this.showPreviewConsent(binding,!binding.handle&&!binding.pending);
     return Promise.resolve(permission).then(allowed=>{
-      if(!allowed){this.permissionMessages.set(host.key,lacksDownloads()?t('許可されませんでした。保存するには、もう一度試して許可してください。'):t('許可されませんでした。もう一度試すか、元の形式で保存できます。'));return false;}
+      if(!allowed){this.permissionMessages.set(host.key,lacksDownloads()?t('許可されませんでした。保存するには、もう一度試して許可してください。'):t('許可されませんでした。元の形式ならChromeのダウンロード先へ保存できます。'));return false;}
       for(const [candidateURL,candidateHost]of this.permissionURLs)if(candidateHost.key===host.key)this.permissionURLs.delete(candidateURL);
       this.permissionMessages.delete(host.key);
       for(const binding of this.previewBindings)if(binding.host?.key===host.key){
@@ -293,13 +315,32 @@ export class Gallery {
       button.setAttribute('aria-label',host?t('{host} のプレビューを再試行',{host:host.label}):t('この画像はプレビューできません'));
       if(details){
         details.id=`preview-details-${++this.previewSequence}`;details.replaceChildren();
-        if(host)details.append(node('p','preview-source',host.isEmbedded?host.label:t('配信元: {host}',{host:host.label})));
-        if(host&&!host.isEmbedded)details.append(node('p','preview-scope',t('この配信元の全パス・全ポートが対象です。別サイトの画像のプレビューにはログイン状態を使いません。保存では使うことがあります。この作業ページでは、同じ配信元のプレビューも表示します。')));
+        if(host&&(kind==='viewer'||host.isEmbedded))details.append(node('p','preview-source',host.isEmbedded?host.label:t('配信元: {host}',{host:host.label})));
+        if(kind==='viewer'&&host&&!host.isEmbedded)details.append(node('p','preview-scope',t('同じ配信元のプレビューも表示します。許可は全パス・全ポートが対象です。別サイトの画像はログイン状態を使わずに表示します。保存時は使うことがあります。')));
       }
       this.showPreviewConsent(binding,!host);
       button.onclick=event=>{
         event.preventDefault();event.stopPropagation();
-        if(binding.needsPermission){void this.requestHostPreviews(item.url,button);return;}
+        if(binding.needsPermission){
+          if(kind==='viewer'){
+            void this.requestHostPreviews(item.url,button).then(allowed=>{
+              const message=this.permissionMessages.get(host.key);
+              if(!allowed&&message&&this.previewBindings.has(binding)){
+                const notice=node('span','preview-error',message);
+                notice.setAttribute('role','status');container.replaceChildren(notice);
+                if(document.activeElement===$('preview-select')||document.activeElement===$('preview-close'))button.focus();
+              }
+            });
+            return;
+          }
+          // A thumbnail only navigates. Ask for permission at the host disclosure.
+          const row=this.permissionRows.get(host.key);
+          if(!row||row.button.disabled||button.disabled)return;
+          row.fromCard=button.closest('.card');
+          row.button.focus({preventScroll:true});
+          row.element.scrollIntoView({block:'center'});
+          return;
+        }
         const permission=this.previews?.retry(item.url);
         if(document.activeElement===button){
           const target=kind==='viewer'?(!$('preview-select').disabled?$('preview-select'):$('preview-close'))
@@ -335,8 +376,9 @@ export class Gallery {
       this.measureSource(binding.item.url,handle.width,handle.height,handle.detectedFormat);
     },error=>{
       if(controller.signal.aborted || generation!==binding.generation || !this.previewBindings.has(binding))return;
-      binding.container.replaceChildren(node('span','preview-error',publicError(error)));
       binding.needsPermission=error?.code==='PREVIEW_PERMISSION_REQUIRED';
+      const label=binding.needsPermission&&binding.kind==='thumbnail'?t('許可待ち'):publicError(error);
+      binding.container.replaceChildren(node('span','preview-error',label));
       if(binding.needsPermission)this.permissionURLs.set(binding.item.url,binding.host);else this.permissionURLs.delete(binding.item.url);
       this.updatePermissionSummary();this.showPreviewConsent(binding,true);
     }).finally(()=>{if(generation===binding.generation){binding.pending=false;this.showPreviewConsent(binding,!binding.handle);}});
@@ -405,14 +447,14 @@ export class Gallery {
     label.append(input,body);
     const jump=node('button','card-save-jump',t('保存操作へ移動'));jump.type='button';jump.onclick=()=>this.focusSave();
     jump.dataset.galleryRole='save';jump.addEventListener('focus',()=>{this.lastURL=item.url;});
-    const previewText=variants>1?t('確認・他{n}候補',{n:variants-1}):t('大きく確認');
-    const preview=node('button','preview-open');preview.type='button';
-    preview.append(icon('zoom'));
-    if(variants>1) preview.append(node('span','preview-open-text',previewText));
-    else {
-      preview.title=previewText;
-      preview.setAttribute('aria-label',previewText);
-    }
+    const previewText=variants>1?t('他{n}候補を見る',{n:variants-1}):t('大きく確認');
+    const preview=node('button',variants>1?'preview-open has-variants':'preview-open');preview.type='button';
+    const zoom=node('span','zoom-target');
+    zoom.append(icon('zoom'));
+    preview.append(zoom);
+    preview.title=previewText;
+    preview.setAttribute('aria-label',previewText);
+    if(variants>1) preview.append(node('span','variant-count',previewText));
     preview.dataset.galleryRole='preview';preview.addEventListener('focus',()=>{this.lastURL=item.url;});
     preview.onclick=()=>this.openViewer(item.url,preview);
     const permission=node('button','secondary preview-permission'),details=node('div','preview-details');permission.type='button';permission.dataset.galleryRole='permission';
@@ -463,7 +505,13 @@ export class Gallery {
     $('next-page').hidden=!state.scan?.hasMore;
     $('measure-refresh').hidden=true;
     const unknown=candidates.filter(i=>i.dimensionSource!=='decoded'&&i.dimensionSource!=='measured').length;
-    $('dimension-note').hidden=!(unknown&&(filters.width||filters.maxWidth||filters.height||filters.maxHeight||filters.excludeAdLike));
+    const onlySelected=this.mode==='selected';
+    $('quick-ad-filter').hidden=onlySelected;
+    $('select-visible').hidden=onlySelected;
+    const reset=$('reset-filters');
+    reset.hidden=onlySelected || !Object.values(filters).some(Boolean);
+    if(reset.parentElement===$('empty')) $('select-visible').before(reset);
+    $('dimension-note').hidden=onlySelected || !(unknown&&(filters.width||filters.maxWidth||filters.height||filters.maxHeight||filters.excludeAdLike));
     $('dimension-note').textContent=t(filters.excludeAdLike?'実寸法未確認{count}件を含みます。元ページの寸法で概算し、不明な候補は残します。プレビュー後に確認した情報で条件を更新できます。':'寸法未確認{count}件を含みます。画像を表示すると寸法を確認します。',{count:unknown});
     $('search-tools').hidden=this.mode==='selected';$('active-filters').hidden=this.mode==='selected'||!$('active-filters').children.length;
     const variantCounts=new Map();
@@ -491,9 +539,15 @@ export class Gallery {
     $('empty').hidden=!!this.visible.length;$('empty').replaceChildren();
     if(!this.visible.length) {
       $('empty').append(node('h3','',this.mode==='selected'?t('選択した画像はありません'):page.length?t('一致する画像がありません'):t('画像が見つかりませんでした')));
-      const reset=node('button','secondary',this.mode!=='all'?t('すべてに戻る'):t('条件をリセット'));
-      reset.onclick=()=>{if(this.mode!=='all')this.setMode('all');else $('reset-filters').click();};
-      $('empty').append(node('p','',page.length?t('表示条件を変えるか、すべての画像へ戻れます。'):t('元ページで画像を表示して、再スキャンしてください。')),reset);
+      if(this.mode!=='all') {
+        const back=node('button','secondary',t('すべてに戻る'));
+        back.onclick=()=>this.setMode('all');
+        $('empty').append(back);
+      } else if(page.length) {
+        $('empty').append(reset);
+      } else {
+        $('empty').append(node('p','',t('元ページで画像を表示して、再スキャンしてください。')));
+      }
     }
     this.sync();
     if(oldURL)this.restoreFocus(oldURL,oldRole,oldIndex);
@@ -558,7 +612,7 @@ export class Gallery {
     $('preview-prev').disabled=this.viewerIndex<=0;$('preview-next').disabled=this.viewerIndex>=this.viewerURLs.length-1;
     this.clearPreviews('viewer');
     const stage=node('div','viewer-image'),permission=node('button','secondary preview-permission'),details=node('div','preview-details');permission.type='button';
-    $('preview-stage').replaceChildren(stage,permission,details);this.bindPreview(item,stage,'viewer',permission,details);
+    $('preview-stage').replaceChildren(stage,details,permission);this.bindPreview(item,stage,'viewer',permission,details);
     $('preview-variants').replaceChildren();
     const alternatives=candidateCatalog(this.getState()).filter(i=>item.groupId&&i.groupId===item.groupId);
     if(alternatives.length>1)for(const variant of alternatives) {

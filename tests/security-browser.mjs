@@ -147,8 +147,13 @@ try{
   };
   const preview=async(manager,index=0,{keyboard=false}={})=>{
     const button=manager.locator('.card').nth(index).locator('.preview-permission');
-    if(keyboard){await button.focus();await button.press('Enter');assert.equal(await manager.evaluate(index=>document.activeElement===document.querySelectorAll('.card')[index]?.querySelector('.image-select'),index),true,'Enter transfers focus to the same card selection control before hiding its permission button');}
-    else await button.click();
+    const before=(await qa(manager)).requests.length;
+    if(keyboard)await button.press('Enter');else await button.click();
+    const row=manager.locator('#'+await button.getAttribute('aria-controls'));
+    assert.equal(await row.locator('.preview-access-grant').evaluate(el=>document.activeElement===el),true);
+    assert.equal((await qa(manager)).requests.length,before,'reviewing the scope does not request permission');
+    if(keyboard)await manager.keyboard.press('Enter');else await row.locator('.preview-access-grant').click();
+    if(keyboard)await manager.waitForFunction(index=>document.activeElement===document.querySelectorAll('.card')[index]?.querySelector('.image-select'),index);
     await manager.waitForFunction(index=>{const image=document.querySelectorAll('.card')[index]?.querySelector('.thumb img');return image?.complete&&image.naturalWidth>0&&image.src.startsWith('blob:');},index);
   };
   const refused=await opened('/refused',{blockedOrigins:['http://127.0.0.1/*']});const noPermissionBefore=assetHits();
@@ -172,7 +177,9 @@ try{
   await pause(80);
   assert.equal(assetHits(),noPermissionBefore);assert.equal((await qa(refused)).workersCreated,0);
   await refused.evaluate(()=>{__securityQA.denyRequest=true;});await refused.locator('.preview-permission').focus();await refused.locator('.preview-permission').press('Enter');
-  assert.equal(await refused.evaluate(()=>document.activeElement===document.querySelector('.image-select')),true,'permission refusal preserves keyboard focus at the image selection control');
+  assert.deepEqual((await qa(refused)).requests,[]);
+  await refused.keyboard.press('Enter');
+  await refused.waitForFunction(()=>document.querySelector('.preview-access-message')?.textContent.includes('許可されませんでした')&&document.activeElement===document.querySelector('.preview-access-grant'));
   await refused.waitForFunction(()=>document.querySelector('.preview-error')?.textContent.includes('許可')&&!document.querySelector('.preview-permission')?.disabled);
   assert.deepEqual((await qa(refused)).requests,[['http://127.0.0.1/*']],'the explicit permission click made exactly one denied concrete-host request');
   assert.equal(assetHits(),noPermissionBefore);assert.equal((await qa(refused)).urls.length,0);assert.equal((await qa(refused)).workersCreated,0);
@@ -184,28 +191,36 @@ try{
 
   const aBefore=hits('127.0.0.1','/assets/a.svg'),bBefore=hits('localhost','/assets/b.svg');
   const scoped=await opened('/scope',{blockedOrigins:['http://127.0.0.1/*','http://localhost/*']});
-  assert.equal(await scoped.locator('.card').nth(0).locator('.preview-source').innerText(),'配信元: '+origin);
-  assert.equal(await scoped.locator('.card').nth(1).locator('.preview-source').innerText(),'配信元: '+otherOrigin);
-  for(const width of [1280,640,360]) {
+  await scoped.waitForFunction(()=>document.querySelectorAll('.preview-access-item').length===2);
+  for(const [index,host] of [origin,otherOrigin].entries()){
+    const button=scoped.locator('.card').nth(index).locator('.preview-permission');
+    const target=scoped.locator('#'+await button.getAttribute('aria-controls'));
+    assert.ok((await target.locator('.preview-access-source').innerText()).startsWith('配信元: '+host+'（'));
+    assert.equal(await button.innerText(),'許可範囲を確認');
+  }
+  assert.equal(await scoped.locator('.card .preview-scope').count(),0);
+  for(const width of [1280,640,481,390,360,320]) {
     await scoped.setViewportSize({width,height:width===360?800:900});
     const geometry=await scoped.locator('.card').first().evaluate(card=>{
-      const rect=selector=>{const r=card.querySelector(selector).getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height};};
-      return {thumb:rect('.thumb'),button:rect('.preview-permission'),checkbox:rect('.image-select'),source:rect('.preview-source'),scope:rect('.preview-scope'),labelledButton:!!card.querySelector('label .preview-permission'),described:card.querySelector('.preview-permission').getAttribute('aria-describedby')===card.querySelector('.preview-details').id,overflow:document.documentElement.scrollWidth>innerWidth};
+      const row=document.getElementById(card.querySelector('.preview-permission').getAttribute('aria-controls'));
+      const rect=selector=>{const r=(card.querySelector(selector)||row.querySelector(selector)).getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height};};
+      return {thumb:rect('.thumb'),button:rect('.preview-permission'),checkbox:rect('.image-select'),error:rect('.preview-error'),source:rect('.preview-access-source'),scope:rect('.preview-access-scope'),labelledButton:!!card.querySelector('label .preview-permission'),described:row.querySelector('.preview-access-grant').getAttribute('aria-describedby')===row.querySelector('.preview-access-scope').id,overflow:document.documentElement.scrollWidth>innerWidth};
     });
     assert.equal(geometry.labelledButton,false,'preview action stays outside checkbox labels');assert.equal(geometry.described,true,'the action is linked to its full source and scope explanation');
     assert.ok(geometry.button.top>=geometry.thumb.top&&geometry.button.bottom<=geometry.thumb.bottom&&geometry.button.left>=geometry.thumb.left&&geometry.button.right<=geometry.thumb.right,'the preview action is inside the empty thumbnail');
     assert.ok(geometry.button.top>=geometry.checkbox.bottom&&geometry.button.height>=44,'the preview action is usable without overlapping selection');
+    assert.ok(geometry.error.top>=geometry.checkbox.bottom&&geometry.error.bottom<=geometry.button.top,'permission status does not overlap selection or action');
     assert.ok(geometry.scope.top>=geometry.source.bottom,'source and scope are stacked rather than squeezed side by side');assert.equal(geometry.overflow,false);
     await scoped.locator('.card').first().evaluate(card=>card.scrollIntoView({block:'start'}));
     await scoped.screenshot({path:join(output,`preview-after-${width}.png`)});
-    const longSource=await scoped.locator('.preview-source').first().evaluate(element=>{
+    const longSource=await scoped.locator('.preview-access-source').first().evaluate(element=>{
       const original=element.textContent;element.textContent='配信元: https://images.from-a-long-subdomain.example.test:8443';
       const result={overflow:element.scrollWidth>element.clientWidth,clipped:getComputedStyle(element).overflowY==='hidden'};element.textContent=original;return result;
     });
     assert.deepEqual(longSource,{overflow:false,clipped:false},'long hosts wrap without horizontal overflow or clipping');
   }
   await scoped.setViewportSize({width:1280,height:900});
-  const visibleScope=scoped.locator('.card').first().locator('.preview-scope');assert.equal(await visibleScope.isVisible(),true);assert.match(await visibleScope.innerText(),/全パス.*全ポート/);assert.match(await visibleScope.innerText(),/ログイン状態/);assert.match(await visibleScope.innerText(),/同じ配信元のプレビューも表示/);
+  const visibleScope=scoped.locator('.preview-access-scope').first();assert.equal(await visibleScope.isVisible(),true);assert.match(await visibleScope.innerText(),/全パス.*全ポート/);assert.match(await visibleScope.innerText(),/ログイン状態/);assert.match(await visibleScope.innerText(),/同じ配信元のプレビューも表示/);
   await preview(scoped,0,{keyboard:true});assert.equal(hits('127.0.0.1','/assets/a.svg'),aBefore+1);assert.equal(hits('localhost','/assets/b.svg'),bBefore);assert.equal(await scoped.locator('.card').nth(1).locator('img').count(),0);
   const [crossOriginResponse]=await Promise.all([scoped.waitForResponse(response=>response.url()===otherOrigin+'/assets/b.svg'),preview(scoped,1)]);assert.equal(hits('localhost','/assets/b.svg'),bBefore+1);
   assert.equal(crossOriginResponse.status(),200);assert.equal(crossOriginResponse.headers()['access-control-allow-origin'],undefined,'optional-host extension fetch succeeds without a permissive CORS response header');
@@ -226,8 +241,8 @@ try{
   await waitForCDNPermission();
   const summary=cdn.locator('#preview-access'),cdnGrant=summary.locator('.preview-access-grant');
   assert.equal(await summary.isVisible(),true);assert.equal(await cdnGrant.count(),1,'five blocked CDN cards share one top-level permission action');
-  assert.match(await summary.locator('h3').innerText(),/プレビューのアクセス許可が必要/);
-  assert.equal(await summary.locator('.preview-access-source').innerText(),`配信元: ${otherOrigin}（プレビュー待ち5件）`);
+  assert.match(await summary.locator('h3').innerText(),/プレビューの許可/);
+  assert.equal(await summary.locator('.preview-access-source').innerText(),`配信元: ${otherOrigin}（5件）`);
   assert.match(await summary.locator('.preview-access-scope').innerText(),/全パス.*全ポート/);assert.match(await summary.locator('.preview-access-scope').innerText(),/ログイン状態/);
   for(const width of [1280,360]){
     await cdn.setViewportSize({width,height:width===360?800:1000});
@@ -242,7 +257,7 @@ try{
   assert.equal(await cdnGrant.count(),1,'filter rerender does not duplicate the host action');assert.equal(cdnHits(),cdnBefore);assert.deepEqual((await qa(cdn)).requests,[]);
   await cdn.evaluate(()=>{__securityQA.denyRequest=true;});await cdnGrant.focus();await cdnGrant.press('Enter');
   await cdn.waitForFunction(()=>document.querySelector('.preview-access-message')?.textContent.includes('許可されませんでした')&&!document.querySelector('.preview-access-grant').disabled);
-  assert.equal(await cdn.evaluate(()=>document.activeElement?.id),'gallery-heading','the shared action preserves focus at the gallery heading');
+  assert.equal(await cdnGrant.evaluate(button=>button===document.activeElement),true,'the rejected grant regains focus for retry');
   assert.equal(cdnHits(),cdnBefore);assert.deepEqual((await qa(cdn)).requests,[['http://localhost/*']],'denying the shared action makes one request and no media fetch');
   await cdn.evaluate(()=>{
     __securityQA.denyRequest=false;const original=chrome.permissions.request;globalThis.__cdnOriginalRequest=original;
