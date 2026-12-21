@@ -46,7 +46,9 @@ async function reserve(directory, filename, operation, fileIO) {
       const handle = await fileIO(directory.getFileHandle(name, {create:true}), 'create');
       // Another application can create an entry while the browser awaits disk I/O.
       // Do not replace its content if it is already nonempty.
-      if ((await fileIO(handle.getFile(), 'lookup')).size > 0) continue;
+      const size=(await fileIO(handle.getFile(), 'lookup'))?.size;
+      if (!Number.isSafeInteger(size) || size<0) throw new Error('保存ファイル名または保存先が不正です。');
+      if (size>0) continue;
       return {name, handle};
     }
   }
@@ -60,7 +62,7 @@ async function reserve(directory, filename, operation, fileIO) {
 async function removeOwnEmptyFile(directory, name, handle) {
   try {
     const current = await directory.getFileHandle(name);
-    if (await current.isSameEntry(handle) && (await current.getFile()).size === 0) {
+    if (await current.isSameEntry(handle) === true && (await current.getFile()).size === 0) {
       await directory.removeEntry(name);
     }
   } catch { /* A failed cleanup must not hide the original error or remove another file. */ }

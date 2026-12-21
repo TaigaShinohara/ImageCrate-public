@@ -94,7 +94,7 @@ export function createMediaOperation({signal, deadline, timeoutMs = MEDIA_LIMITS
 export function mediaContentLength(response) {
   const encoding = response.headers.get('content-encoding');
   const raw = response.headers.get('content-length') || '';
-  if ((encoding && encoding.trim().toLowerCase() !== 'identity') || !/^\d+$/.test(raw)) return 0;
+  if (typeof raw!=='string' || (encoding!=null && typeof encoding!=='string') || (encoding && encoding.trim().toLowerCase() !== 'identity') || !/^\d+$/.test(raw)) return 0;
   const length = Number(raw);
   return Number.isSafeInteger(length) ? length : 0;
 }
@@ -130,8 +130,8 @@ export async function openMediaReader(url, options = {}) {
     // the late response instead of keeping a body alive without a consumer.
     fetching.then(response => { if (operation.signal.aborted) { try { forget(response?.body?.cancel()); } catch {} } }, () => {});
     const response = await operation.wait(fetching);
-    if (!response?.headers?.get) throw new Error('画像データを読み込めませんでした。');
-    if (!response.ok) {
+    if (typeof response?.headers?.get!=='function') throw new Error('画像データを読み込めませんでした。');
+    if (response.ok!==true) {
       try { forget(response.body?.cancel()); } catch {}
       throw new Error(`画像の取得に失敗しました（HTTP ${response.status}）。`);
     }
@@ -140,7 +140,7 @@ export async function openMediaReader(url, options = {}) {
       try { forget(response.body?.cancel()); } catch {}
       throw new Error('画像ではない応答が返されました。サイトの認証・制限を確認してください。');
     }
-    if (!response.body?.getReader) throw new Error('画像データを読み込めませんでした。');
+    if (typeof response.body?.getReader!=='function') throw new Error('画像データを読み込めませんでした。');
     const stream = reader = response.body.getReader();
     totalBytes = mediaContentLength(response);
     if (totalBytes > maxBytes) throw new ResourceLimitError('画像データが容量の上限を超えています。', 'byte-limit');
@@ -155,7 +155,7 @@ export async function openMediaReader(url, options = {}) {
           while (true) {
             operation.check();
             const chunk = await operation.wait(stream.read());
-            if (!chunk) throw new Error('画像データを読み込めませんでした。');
+            if (typeof chunk?.done!=='boolean') throw new Error('画像データを読み込めませんでした。');
             if (chunk.done) {
               finished = true;
               try { reader?.releaseLock(); } catch {}

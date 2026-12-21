@@ -147,3 +147,10 @@ test('PNG color profiles are accepted within an inflation limit and text chunks 
   await assert.rejects(inspectImage(new Blob([png(4,3,chunk('iCCP',ascii('icc\0\0broken')))])),/color profile/);
   assert.throws(()=>inspectImageMetadata(png(4,3,chunk('iCCP',[1]))),/color profile/);
 });
+
+test('worker rejects malformed or elevated limits before constructing a canvas',async()=>{
+  const blob=new Blob([png()]),metadata=await inspectImage(blob);
+  for(const options of [{maxInputBytes:'1000'},{maxOutputBytes:Infinity},{quality:'0.9'},{sourceMaxDimension:20000},{format:'constructor'}]){
+    await assert.rejects(renderStaticImage(blob,metadata,options,{}),/事前検査/);
+  }
+});

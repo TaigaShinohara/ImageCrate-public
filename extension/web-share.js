@@ -7,7 +7,7 @@ export function canShareFiles() {
   }
   try {
     const testFile = new File([new Uint8Array(1)], 'test.zip', { type: 'application/zip' });
-    return navigator.canShare({ files: [testFile] });
+    return navigator.canShare({ files: [testFile] }) === true;
   } catch {
     return false;
   }

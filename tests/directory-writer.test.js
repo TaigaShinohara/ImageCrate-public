@@ -384,3 +384,18 @@ test('immutable write failures retain bytes and resource cleanup', async () => {
   await assert.rejects(writeImage(h.directory, 'photo.png', 'https://images.test/photo.png', {fetchImpl:async () => image()}),
     error => error.name === cause.name && error.bytesReceived === 3 && error.resourcesSettled instanceof Promise);
 });
+
+test('invalid file size and identity never authorize opening or removing a file',async()=>{
+  for(const invalidSize of [true,false]){
+    const h=directoryFixture({onWrite(){throw new Error('failed');}});
+    const get=h.directory.getFileHandle.bind(h.directory);
+    h.directory.getFileHandle=async(...args)=>{
+      const file=await get(...args);
+      if(invalidSize) file.getFile=async()=>({size:'0'});
+      file.isSameEntry=async()=>'false';
+      return file;
+    };
+    await assert.rejects(writeImage(h.directory,'photo.png','https://images.test/photo.png',{fetchImpl:async()=>image()}));
+    assert.equal(h.events.some(([event])=>event==='remove' || invalidSize && event==='open'),false);
+  }
+});

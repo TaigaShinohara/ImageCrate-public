@@ -482,3 +482,21 @@ test('preview releases each fetch reservation exactly once', async () => {
   await h.controller.dispose();
   assert.equal(releases, 1);
 });
+
+test('truthy non-boolean permission responses never authorize a preview',async()=>{
+  const h=harness(),url='https://images.test/a';
+  h.permissions.contains=async()=>'false';
+  h.permissions.request=async()=>({granted:false});
+  await assert.rejects(h.controller.load(url),{code:'PREVIEW_PERMISSION_REQUIRED'});
+  assert.equal(await h.controller.grantHost(url),false);
+  assert.equal(h.fetches,0);await h.controller.dispose();
+});
+
+test('malformed storage results cannot reset or overwrite image reservations',async()=>{
+  for(const result of [null,[],{'imagecrate.imageResources.v1':{slot:{owner:'active',fetches:null}}}]){
+    let writes=0;
+    const coordinator=createImageResourceCoordinator({locks:locks(),storage:{get:async()=>result,set:async()=>{writes++;}}});
+    await assert.rejects(coordinator.reserve('test',{fetches:1}),/画像リソース記録/);
+    assert.equal(writes,0);
+  }
+});

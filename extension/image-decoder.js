@@ -34,18 +34,26 @@ function waitAbort(promise,signal){
   });
 }
 const unique=()=>globalThis.crypto?.randomUUID?.()??`${Date.now()}-${Math.random()}`;
+// A failed read must never be interpreted as an empty budget.
+/** @param {unknown} result @returns {ResourceLedger} */
+export function resourceLedger(result) {
+  const invalid=new Error('画像リソース記録が不正です。');
+  if (!result || typeof result!=='object' || Array.isArray(result)) throw invalid;
+  const ledger=Reflect.get(result,LEDGER_KEY);
+  if (ledger===undefined) return {};
+  if (!ledger || Array.isArray(ledger) || typeof ledger!=='object' || Object.keys(ledger).length>4096) throw invalid;
+  for (const entry of Object.values(ledger)) {
+    if (!entry || Array.isArray(entry) || typeof entry.owner!=='string' || !entry.owner
+      || FIELDS.some(key=>entry[key]!==undefined && (!Number.isSafeInteger(entry[key]) || entry[key]<0))) throw invalid;
+  }
+  return ledger;
+}
 export function createImageResourceCoordinator({storage=globalThis.chrome?.storage?.session,locks=globalThis.navigator?.locks}={}){
   /** @template Generic @param {(ledger:ResourceLedger)=>Generic} change */
   const transact=async(change,{write=true}={})=>{
     if(!storage?.get||!storage?.set||!locks?.request)throw new Error('画像の共有リソース管理を利用できません。');
     return locks.request('imagecrate.imageResources.v1',{mode:'exclusive'},async()=>{
-      /** @type {Pick<SessionStorageData,'imagecrate.imageResources.v1'>} */
-      const result=await storage.get(LEDGER_KEY);
-      const ledger=result?.[LEDGER_KEY]??{};
-      if(!ledger||Array.isArray(ledger)||typeof ledger!=='object'||Object.keys(ledger).length>4096)throw new Error('画像リソース記録が不正です。');
-      for(const record of Object.values(ledger)){
-        if(!record||typeof record.owner!=='string'||FIELDS.some(key=>!Number.isSafeInteger(record[key]??0)||(record[key]??0)<0))throw new Error('画像リソース記録が不正です。');
-      }
+      const ledger=resourceLedger(await storage.get(LEDGER_KEY));
       const value=change(ledger);
       if(write)await storage.set({[LEDGER_KEY]:ledger});
       return value;

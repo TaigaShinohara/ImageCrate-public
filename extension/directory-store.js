@@ -84,11 +84,13 @@ export const readStoredRecord = key => access(key, 'readonly', store => store.ge
 export const writeStoredRecord = (key, record) => access(key, 'readwrite', store => store.put(record, key));
 
 /** @param {unknown} value @returns {value is FileSystemDirectoryHandle} */
-function isDirectory(value) {
+export function isDirectory(value) {
   return !!value && typeof value === 'object' && 'kind' in value && value.kind === 'directory'
     && 'name' in value && typeof value.name === 'string'
     && 'queryPermission' in value && typeof value.queryPermission === 'function'
     && 'requestPermission' in value && typeof value.requestPermission === 'function'
+    && 'getFileHandle' in value && typeof value.getFileHandle === 'function'
+    && 'removeEntry' in value && typeof value.removeEntry === 'function'
     && 'getDirectoryHandle' in value && typeof value.getDirectoryHandle === 'function';
 }
 
@@ -109,12 +111,13 @@ export async function putDirectory(key, handle) {
 /** @param {string} key */
 export const deleteDirectory = key => access(key, 'readwrite', store => store.delete(key));
 
-/** @param {{remember:boolean,revision:number}|null} stored */
+/** @param {unknown} stored */
 function rememberPolicy(stored) {
   // Absence is the pre-policy behavior. A malformed existing policy must not
   // silently turn a deliberate OFF setting back on.
   if (stored == null) return {remember:true, revision:0};
-  if (typeof stored.remember !== 'boolean' || !Number.isSafeInteger(stored.revision) || stored.revision < 0) {
+  if (typeof stored!=='object' || Array.isArray(stored) || !('remember' in stored) || !('revision' in stored)
+    || typeof stored.revision!=='number' || typeof stored.remember !== 'boolean' || !Number.isSafeInteger(stored.revision) || stored.revision < 0) {
     throw new DestinationPolicyError('次回用の保存先設定を読み込めません。保存設定からもう一度確認してください。');
   }
   return {remember:stored.remember, revision:stored.revision};

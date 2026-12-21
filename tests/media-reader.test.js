@@ -129,3 +129,12 @@ test('immutable authorization failures retain observed and accepted byte counts 
     onBytes() { throw cause; },
   }), error => error.cause === cause && error.code === 'byte-limit' && error.bytesReceived === 7 && error.acceptedBytes === 0);
 });
+
+test('malformed fetch and stream flags cannot authorize a read or truncate a file',async()=>{
+  const url='https://images.test/test';
+  await assert.rejects(openMediaReader(url,{fetchImpl:async()=>({ok:'false',headers:new Headers(),body:{getReader(){return {};}}})}));
+  const reader=await openMediaReader(url,{fetchImpl:async()=>({ok:true,headers:new Headers(),body:{getReader(){
+    return {read:async()=>({done:'false',value:new Uint8Array([1])}),cancel(){},releaseLock(){}};
+  }}})});
+  try {await assert.rejects(reader.read(),/読み込めません/);} finally {reader.dispose();}
+});

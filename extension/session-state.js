@@ -68,6 +68,10 @@ function restoreUI(stored) {
 /** @param {SessionInput} input @returns {Session} */
 export function sessionDefaults(input) {
   input=minimizeSessionPrivacy(input);
+  // Older workspaces used null for the page-title default.
+  if (input.saveSettings && input.saveSettings.folderName==null) {
+    input={...input,saveSettings:{...input.saveSettings,folderName:input.title || ''}};
+  }
   const state = {...input,scanned:input.scanned === true,revision:Number.isSafeInteger(input.revision) ? input.revision ?? 0 : 0,
     selectionRevision:Number.isSafeInteger(input.selectionRevision) ? input.selectionRevision ?? 0 : 0,
     items:(input.items || []).filter(present),selectedItems:(input.selectedItems || []).filter(present),
