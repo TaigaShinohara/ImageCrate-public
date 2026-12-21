@@ -90,6 +90,7 @@ export async function openMediaReader(url, options = {}) {
   };
   const dispose = () => { if (!finished) cancel(); if (ownsOperation) operation.dispose(); };
   const decorate = error => {
+    error ??= new Error('画像データを読み込めませんでした。');
     try { error.bytesReceived = observed; error.acceptedBytes = received; } catch {}
     return error;
   };
@@ -99,8 +100,9 @@ export async function openMediaReader(url, options = {}) {
       redirect:'error', signal:operation.signal}));
     // A fetch implementation can settle after its caller timed out. Discard
     // the late response instead of keeping a body alive without a consumer.
-    fetching.then(response => { if (operation.signal.aborted) { try { forget(response.body?.cancel()); } catch {} } }, () => {});
+    fetching.then(response => { if (operation.signal.aborted) { try { forget(response?.body?.cancel()); } catch {} } }, () => {});
     const response = await operation.wait(fetching);
+    if (!response?.headers?.get) throw new Error('画像データを読み込めませんでした。');
     if (!response.ok) {
       try { forget(response.body?.cancel()); } catch {}
       throw new Error(`画像の取得に失敗しました（HTTP ${response.status}）。`);
@@ -124,6 +126,7 @@ export async function openMediaReader(url, options = {}) {
           while (true) {
             operation.check();
             const chunk = await operation.wait(reader.read());
+            if (!chunk) throw new Error('画像データを読み込めませんでした。');
             if (chunk.done) {
               finished = true;
               try { reader.releaseLock(); } catch {}

@@ -180,6 +180,7 @@ function applyState(next) {
   gallery.sync();
 }
 function persistUI(patch) {
+  if(!state)return Promise.resolve();
   const selecting=Array.isArray(patch.selectedURLs);
   if(selecting && new Set(patch.selectedURLs).size>500)return Promise.reject(new Error('選択できる画像は500件までです。選択を保存するか、減らしてから操作してください。'));
   if(selecting){pendingSelections++;selected=new Set(patch.selectedURLs);updateSummary();gallery.sync();}
@@ -206,7 +207,7 @@ window.addEventListener('pagehide',()=>{clearInterval(pollTimer);pollTimer=null;
 // navigation. Discard its old output immediately; each new load checks the live
 // source through the worker before relying on that temporary access again.
 const sourceChanged=tabId=>{if(state?.tabId===tabId){previews.invalidate();gallery.refreshPreviews();}};
-chrome.tabs?.onUpdated?.addListener((tabId,change)=>{if(change.url||change.status==='loading')sourceChanged(tabId);});
+chrome.tabs?.onUpdated?.addListener((tabId,change)=>{if(change?.url||change?.status==='loading')sourceChanged(tabId);});
 chrome.tabs?.onRemoved?.addListener(sourceChanged);
 function updateSummary() {
   if(!state) return;
@@ -289,7 +290,7 @@ function render() {
   renderImages();
 }
 async function saveURLs(urls) {
-  if(isBusy()) return;
+  if(!settings || isBusy()) return;
   if(settings.destination === 'directory' && (!directoryHandle || directoryPermission !== 'granted')) {
     openSettings(); settingsError('保存先フォルダの選択・書き込み許可を確認してください。');return;
   }
@@ -472,10 +473,10 @@ async function chooseDirectory() {
   const picked=window.showDirectoryPicker({id:'imagecrate-destination',mode:'readwrite',startIn:draftHandle || 'downloads'});
   requestPending=true;$('settings-error').hidden=true;renderDestination();
   try {
-    const handle=await picked;if(generation!==settingsGeneration || !draft)return;
+    const handle=await picked;if(generation!==settingsGeneration || !draft || !handle)return;
     const permission=await handle.queryPermission({mode:'readwrite'});if(generation!==settingsGeneration || !draft)return;
     draftHandle=handle;draftPermission=permission;draft.destination='directory';draft.directoryName=handle.name;
-  } catch(e){if(e.name!=='AbortError' && generation===settingsGeneration)settingsError(publicError(e));}
+  } catch(e){if(e?.name!=='AbortError' && generation===settingsGeneration)settingsError(publicError(e));}
   finally {requestPending=false;renderDestination();}
 }
 async function reconnectDirectory() {
@@ -658,6 +659,7 @@ async function runManagedBatch(handle) {
           await report({id:job.id,status:'complete',...result,typeKnown:result.formatKnown,actualFilename:result.filename});
         }
       } catch(e) {
+        e ??= new Error('処理に失敗しました。');
         resourcesSettled=e.resourcesSettled;
         sourceBytes=Math.max(sourceBytes,Number.isSafeInteger(e.bytesReceived)?e.bytesReceived:0);
         // Nothing of a ZIP exists outside this page, so its outcome is never in doubt.
@@ -709,7 +711,7 @@ async function runManagedBatch(handle) {
       if(!delivered) await interruptManagedJobs(controller.signal.aborted?'停止しました。中断分を再試行できます。':'ZIPに保存できませんでした。中断分を再試行できます。');
     }
     if(controller.signal.aborted) await interruptManagedJobs('停止しました。中断分を再試行できます。');
-  } catch(e) {const reason=e.name==='NotFoundError'?'保存先フォルダが見つかりません。保存先を選び直して、中断分を新しい保存として準備してください。':publicError(e);saveError(new Error(reason));await interruptManagedJobs(reason).catch(()=>{});}
+  } catch(e) {const reason=e?.name==='NotFoundError'?'保存先フォルダが見つかりません。保存先を選び直して、中断分を新しい保存として準備してください。':publicError(e);saveError(new Error(reason));await interruptManagedJobs(reason).catch(()=>{});}
   finally {zipStaged.clear();managedRunning=false;managedController=null;$('cancel').disabled=false;updateSummary();if(!document.hidden)gallery.resumePreviews();}
 }
 
@@ -731,7 +733,7 @@ $('zip-deliver').addEventListener('click',()=>void zipDelivery?.attempt());
 $('zip-confirm').addEventListener('click',()=>zipDelivery?.confirm());
 $('retry').addEventListener('click',()=>jobAction('retry'));$('cancel').addEventListener('click',()=>jobAction('cancel'));
 $('prepare-failed').addEventListener('click',async()=>{
-  if(isBusy())return;
+  if(isBusy() || !state?.batch)return;
   const urls=state.jobs.filter(j=>j.status==='interrupted').map(j=>j.url);
   try {await persistUI({saveScope:'failed',failedBatchId:state.batch.id});openSettings();$('settings-description').textContent=t('中断した{n}件を、新しい保存先・形式で保存する設定です。他の選択は保持します。適用後に「中断{n}件を新しく保存」を押してください。',{n:urls.length});}
   catch(e){error(e);}
@@ -912,7 +914,7 @@ window.addEventListener('pagehide',flushFilters);
 $('select-visible').addEventListener('click',()=>{flushFilters();const urls=[...new Set([...selected,...gallery.visible.map(i=>i.url)])];persistUI({selectedURLs:urls}).then(()=>gallery.sync()).catch(error);});
 $('clear').addEventListener('click',()=>persistUI({selectedURLs:[]}).then(()=>renderImages()).catch(error));
 $('recovery-cancel').addEventListener('click',()=>persistUI({saveScope:'selection',failedBatchId:null}).catch(error));
-$('save').addEventListener('click',()=>saveURLs(state.ui?.saveScope==='failed'&&state.ui.failedBatchId===state.batch?.id?state.jobs.filter(j=>j.status==='interrupted').map(j=>j.url):[...selected]));
+$('save').addEventListener('click',()=>state&&saveURLs(state.ui?.saveScope==='failed'&&state.ui.failedBatchId===state.batch?.id?state.jobs.filter(j=>j.status==='interrupted').map(j=>j.url):[...selected]));
 const onboarding = createOnboardingController({
   dialog: $('onboarding'),
   onComplete: ({ skipped, answers }) => {
@@ -969,6 +971,7 @@ try {
     else {state=await commitSettings(initial,directoryHandle);sessionSettings=state.saveSettings;}
   }
   settings={format:'original',...sessionSettings};
+  settings.folderName ??= state.title || '';
   if(settings.destination==='downloads'&&!hasChromeDownloads())settings.destination='zip';
   if(settings.destination==='directory'&&directoryHandle)settings.directoryName=directoryHandle.name;
   $('folder-name').value=settings.folderName;$('output-format').value=settings.format;renderDestination();

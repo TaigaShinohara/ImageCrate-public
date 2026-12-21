@@ -286,6 +286,7 @@ try {
       window.__qaPickerCancelled=false;window.__qaPickerCalls=0;
       Object.defineProperty(window,'showDirectoryPicker',{configurable:true,value:async()=>{
         window.__qaPickerCalls++;
+        if(window.__qaPickerCancelled==='empty')throw null;
         if(window.__qaPickerCancelled)throw new DOMException('Synthetic chooser cancellation','AbortError');
         return window.__qaSelectedDirectory;
       }});
@@ -299,6 +300,11 @@ try {
     await manager.waitForFunction(()=>window.__qaPickerCalls===2 && !document.querySelector('#choose-directory').disabled);
     assert.equal(await manager.locator('#destination-preview').textContent(),beforePickerCancel,'chooser cancel preserves the previously selected folder and preview');
     assert.equal(await manager.locator('#destination-directory').isChecked(),true);
+    await manager.evaluate(()=>{window.__qaPickerCancelled='empty';});
+    await manager.locator('#choose-directory').click();
+    await manager.waitForSelector('#settings-error:not([hidden])');
+    assert.match(await manager.locator('#settings-error').innerText(),/処理に失敗/);
+    assert.equal(await manager.locator('#destination-preview').textContent(),beforePickerCancel);
     await closeSaveSettings();
     assert.ok(await manager.locator('#directory-warning').isVisible(),'the open-tab condition is visible before saving to a selected folder');
     assert.equal(await manager.evaluate(async()=>{

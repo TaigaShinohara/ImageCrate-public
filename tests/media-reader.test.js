@@ -111,3 +111,13 @@ test('byte authorization failure prevents retention and is not reported as progr
     onBytes:async () => { throw new Error('budget not persisted'); },onProgress:() => progress++}), /budget not persisted/);
   assert.equal(progress, 0);
 });
+
+test('null fetch responses and rejection reasons produce a readable error with byte accounting',async()=>{
+  for(const fetchImpl of [async()=>null,async()=>{throw null;}]){
+    await assert.rejects(openMediaReader('https://example.test/image',{fetchImpl}),error=>{
+      assert.match(error.message,/画像データ/);
+      assert.equal(error.bytesReceived,0);
+      return true;
+    });
+  }
+});

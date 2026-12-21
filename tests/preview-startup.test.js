@@ -58,3 +58,10 @@ test('synchronous and asynchronous open failures are reported and leave retry av
     assert.equal(attempts,2);
   }
 });
+
+test('null toolbar tab reports the missing source without attempting to open it',async()=>{
+  const errors=[];
+  const startup=createPreviewStartup({onOpen:()=>assert.fail(),onError:error=>errors.push(error.message)});
+  await startup.open(null);
+  assert.match(errors[0],/元ページ/);
+});

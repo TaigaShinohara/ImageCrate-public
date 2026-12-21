@@ -2313,3 +2313,57 @@ test('a status poll with nothing new does not rewrite the session',async t=>{
   const first=(await h.send({type:'get'})).data.revision;
   assert.equal((await h.send({type:'get'})).data.revision,first);
 });
+
+test('a null workspace record cannot block startup or updates in another workspace',async t=>{
+  const h=await browser(t);
+  h.store.set('workspace:empty',null);
+  await h.restartWorker();
+  const hello=await h.send({type:'hello'});
+  assert.equal(hello.ok,true,hello.error);
+  assert.equal((await h.send({type:'ui',patch:{query:'test'}})).data.ui.query,'test');
+  assert.equal(h.store.get('workspace:empty'),null);
+});
+
+test('null messages and update entries do not crash the worker or mutate other items',async t=>{
+  const h=await browser(t);
+  const url='https://source.test/image.png';
+  h.state.items=[{url}];h.persist();
+  const sender={id:'test',url:'chrome-extension://test/workspace.html',tab:{id:100}};
+  assert.deepEqual(h.chrome.runtime.onMessage.emit(null,sender,()=>assert.fail()),[undefined]);
+  const patch=await h.send({type:'ui',patch:null});
+  assert.equal(patch.ok,false);assert.match(patch.error,/未対応/);
+  const result=await h.send({type:'dimensions',updates:[null,{url,width:12,height:24}]});
+  assert.equal(result.ok,true,result.error);
+  assert.equal(result.data.items[0].height,24);
+});
+
+test('null scan responses and candidate entries preserve the previous selection',async t=>{
+  const h=await browser(t);
+  const url='https://source.test/image.png';
+  h.state.items=[{url}];h.state.selectedURLs=[url];h.persist();
+  h.store.set('imagecrate.sourceFlights.v1',{stale:null});
+  for(const results of [null,[{result:{items:[null]}}]]){
+    h.chrome.scripting.executeScript=async()=>results;
+    const response=await h.send({type:'scan'});
+    assert.equal(response.ok,false);
+    assert.match(response.error,/ページの画像を取得できません/);
+    const saved=h.store.get('workspace:work');
+    assert.deepEqual(saved.items,[{url}]);assert.deepEqual(saved.selectedURLs,[url]);
+  }
+});
+
+test('null native events and search entries cannot claim or cancel a pending download',async t=>{
+  const h=await browser(t,{withAlarms:true});
+  pendingSubmission(h);
+  h.chrome.downloads.search=async()=>[null];
+  h.created.emit(null);h.changed.emit(null);h.alarmEvent.emit(null);h.updated.emit(1,null,null);
+  const suggestions=[];
+  h.determining.emit(null,value=>suggestions.push(value));
+  assert.deepEqual(suggestions,[undefined]);
+  const result=await h.send({type:'get'});
+  assert.equal(result.ok,true,result.error);
+  assert.equal(result.data.jobs[0].status,'in_progress');
+  assert.equal(result.data.jobs[0].downloadId,undefined);
+  assert.deepEqual(h.cancelled,[]);
+  assert.deepEqual(h.requested,[]);
+});

@@ -89,7 +89,7 @@ let privacyMigrationComplete=false;
 async function migrateSessionPrivacy() {
   const stored=await chrome.storage.session.get(null);
   for (const [key,state] of Object.entries(stored)) {
-    if (!key.startsWith(PREFIX) || !needsSessionPrivacyMigration(state)) continue;
+    if (!key.startsWith(PREFIX) || state == null || !needsSessionPrivacyMigration(state)) continue;
     const next=minimizeSessionPrivacy(state);
     next.revision=(Number.isSafeInteger(state.revision)?state.revision:0)+1;
     await chrome.storage.session.set({[key]:next});
@@ -137,7 +137,7 @@ const save = async (state, extra = {}) => {
   scheduleImageCleanup(state);
 };
 const load = async id => { const state=(await chrome.storage.session.get(PREFIX + id))[PREFIX + id]; return state ? normalizeManagedChromeOwnership(sessionDefaults(state)) : undefined; };
-const all = async () => Object.entries(await chrome.storage.session.get(null)).filter(([k]) => k.startsWith(PREFIX)).map(([,v])=>normalizeManagedChromeOwnership(sessionDefaults(v)));
+const all = async () => Object.entries(await chrome.storage.session.get(null)).filter(([k,v]) => k.startsWith(PREFIX) && v != null).map(([,v])=>normalizeManagedChromeOwnership(sessionDefaults(v)));
 const hasPendingSubmission = state => state.jobs.some(job=>['queued','in_progress'].includes(job.status)
   && (job.submission && !hasDownloadId(job) || job.cancelRequested || !managed(state)&&hasDownloadId(job)));
 async function syncRecoveryAlarm(sessions) {
@@ -209,7 +209,11 @@ const previewStartup=createPreviewStartup({onOpen:tab=>openWorkspace(tab).then((
 }});
 chrome.action.onClicked.addListener(tab=>previewStartup.open(tab));
 
-const sourceFlights = async () => (await chrome.storage.session.get(SOURCE_FLIGHTS_KEY))[SOURCE_FLIGHTS_KEY] || {};
+async function sourceFlights() {
+  const flights=(await chrome.storage.session.get(SOURCE_FLIGHTS_KEY))[SOURCE_FLIGHTS_KEY] || {};
+  for(const id of Object.keys(flights)) if(flights[id]==null)delete flights[id];
+  return flights;
+}
 async function releaseSourceFlight(request) {
   const flights=await sourceFlights();delete flights[request.id];
   const state=await load(request.sessionId);
@@ -275,19 +279,19 @@ async function finishScan(sessionId, request, results) {
   }
   delete state.scanRequest;
   if (Date.now() >= request.deadline) {await save(state);throw new Error('元ページの取得期限を超えました。先頭から取り直してください。');}
-  const injection=results[0];
+  const injection=results?.[0];
   if (request.documentId && injection?.documentId && request.documentId !== injection.documentId) { await save(state);throw new Error('取得したページが再読み込みされました。先頭から取り直してください。'); }
   if (injection?.documentId) state.sourceDocumentId=injection.documentId;
-  const result = results[0]?.result;
+  const result = injection?.result;
   if (result?.sourceURL && result.sourceURL !== state.url) {await save(state);throw new Error('元ページが移動しました。拡張を開き直してください。');}
-  if (!result) throw new Error('ページの画像を取得できませんでした。元ページからやり直してください。');
+  if (!Array.isArray(result?.items) || result.items.some(item=>!item)) throw new Error('ページの画像を取得できませんでした。元ページからやり直してください。');
   if (result.capacityLimited && !result.items?.length) throw new Error('次の候補を取得する容量が足りません。使い終わった作業タブを閉じてからもう一度取得してください。');
   if (result.invalidated) {
     state.scan={cursor:null,hasMore:false,scanId:state.scan?.scanId || null,invalidated:true,addedURLs:state.scan?.addedURLs || []};
     await save(state);
     throw new Error('ページ内容が変更されたか、続きの取得期限が切れました。先頭から再スキャンしてください。選択した画像は保持しています。');
   }
-  const incoming = (result.items || []).map(item => ({...item, type:KIND === 'videos' ? mediaType(item.url,item.mime) : item.type || 'image'}));
+  const incoming = result.items.map(item => ({...item, type:KIND === 'videos' ? mediaType(item.url,item.mime) : item.type || 'image'}));
   const before = new Set(selectableItems(state).map(item=>item.url));
   const records = new Map(selectableItems(state).map(item=>[item.url,item]));
   // A work slice can consume only rejected/duplicate tokens. It has made
@@ -371,6 +375,7 @@ function matchesSubmissionPath(job,item) {
   });
 }
 function submissionMatches(job,item,usedIds = new Set()) {
+  if(!item)return false;
   const start=job.submission?.startedAt;
   const when=Date.parse(item.startTime);
   return Number.isFinite(start) && validDownloadId(item.id) && item.byExtensionId === chrome.runtime.id && item.url === job.submission.url
@@ -617,7 +622,7 @@ function persistNameDecision(match,item,decision) {
 chrome.downloads?.onDeterminingFilename?.addListener((item,suggestCallback)=>{
   let finished=false;
   const suggest=value=>{ if (finished) return; finished=true; if (value) suggestCallback(value); else suggestCallback(); };
-  if (item.byExtensionId !== chrome.runtime.id || !validDownloadId(item.id)) { suggest(); return false; }
+  if (item?.byExtensionId !== chrome.runtime.id || !validDownloadId(item.id)) { suggest(); return false; }
   const entries=[...submissions.values()];
   const accepted=entries.filter(entry=>entry.downloadId === item.id);
   // The event can arrive before download() resolves. item.filename is then
@@ -853,7 +858,7 @@ function requireDirectoryKey(state,key) {
   if (typeof key !== 'string' || key.length > 180 || !(key === `session:${state.id}` || key.startsWith(`session:${state.id}:`) && key.length > `session:${state.id}:`.length)) throw new Error('保存先の参照が正しくありません。フォルダを選び直してください。');
 }
 chrome.runtime.onMessage.addListener((message,sender,respond) => {
-  if (!sender.url?.startsWith(chrome.runtime.getURL('workspace.html')) || sender.id !== chrome.runtime.id) return;
+  if (!message || !sender?.url?.startsWith(chrome.runtime.getURL('workspace.html')) || sender.id !== chrome.runtime.id) return;
   if (message.type==='scan') {
     scanWorkspace(message,sender).then(data=>respond({ok:true,data}),error=>respond({ok:false,error:publicError(error)}));
     return true;
@@ -887,6 +892,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond) => {
         }
         let changed = false;
         for (const update of (message.updates || []).slice(0,500)) {
+          if (!update) continue;
           if (!Number.isFinite(update.width) || !Number.isFinite(update.height) || update.width <= 0 || update.height <= 0 || update.width > 100000 || update.height > 100000) continue;
           const matched = itemsByUrl.get(update.url);
           if (!matched) continue;
@@ -951,6 +957,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond) => {
         requireOwner(state,message);
         const jobById = new Map(state.jobs.map(job=>[job.id, job]));
         for (const update of (message.updates || []).slice(0,500)) {
+          if (!update) continue;
           const job = jobById.get(update.id);
           if (!job || !['queued','in_progress'].includes(job.status) || !['in_progress','complete','interrupted'].includes(update.status)) continue;
           if (hasDownloadId(job)) { await refreshJob(job,state); continue; }
@@ -1078,9 +1085,11 @@ async function reconcilePendingStates(downloadId, includeKnown = false) {
   await syncRecoveryAlarm().catch(()=>{});
 }
 chrome.downloads?.onChanged?.addListener(delta => {
+  if(!delta)return;
   serial(()=>reconcilePendingStates(delta.id,true)).catch(()=>{});
 });
 chrome.downloads?.onCreated?.addListener(item=>{
+  if(!item)return;
   if(item.byExtensionId===chrome.runtime.id) {
     // Event evidence is global, not just unique among this worker's runtime
     // entries. A persisted old attempt may own the same URL/path after restart.
@@ -1095,7 +1104,7 @@ chrome.downloads?.onCreated?.addListener(item=>{
   serial(()=>reconcilePendingStates(item.id,true)).catch(()=>{});
 });
 chrome.alarms?.onAlarm.addListener(alarm=>{
-  if (alarm.name !== RECOVERY_ALARM) return;
+  if (alarm?.name !== RECOVERY_ALARM) return;
   serial(()=>reconcilePendingStates()).catch(()=>{});
 });
 chrome.tabs.onRemoved.addListener(tabId => {
@@ -1118,11 +1127,11 @@ chrome.tabs.onRemoved.addListener(tabId => {
 });
 
 chrome.tabs.onUpdated?.addListener((tabId,changeInfo,tab)=>{
-  if (!changeInfo.url && changeInfo.status !== 'loading') return;
+  if (!changeInfo?.url && changeInfo?.status !== 'loading') return;
   serial(async()=>{
     for (const state of await all()) {
       try {
-        if (state.workspaceTabId === tabId && (tab.url || changeInfo.url) && (tab.url || changeInfo.url) !== chrome.runtime.getURL(`workspace.html?id=${state.id}`)) await closeWorkspace(state,true);
+        if (state.workspaceTabId === tabId && (tab?.url || changeInfo.url) && (tab?.url || changeInfo.url) !== chrome.runtime.getURL(`workspace.html?id=${state.id}`)) await closeWorkspace(state,true);
         else if (state.tabId === tabId) {
           disposeScan(state);
           state.sourceEpoch=(state.sourceEpoch || 0)+1;delete state.sourceDocumentId;delete state.scanRequest;

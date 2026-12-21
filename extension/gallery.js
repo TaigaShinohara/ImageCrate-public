@@ -46,6 +46,7 @@ function isAdBeaconOrTracker(url) {
 }
 
 export function candidateCatalog(state) {
+  if (!state) return [];
   return [...new Map([...(state.selectedItems || []),...(state.items || [])].map(item=>[item.url,item])).values()];
 }
 export function candidateMatches(item,filters,sourceURL='') {
@@ -153,7 +154,7 @@ export class Gallery {
       excludeAdLike:$('exclude-ad-like').checked,
       scrollY:window.scrollY,focusAnchor:this.lastURL,filtersOpen:$('filters').open,helpOpen:$('help').open};
   }
-  setMode(mode) {this.mode=mode;this.render();this.onView(this.viewPatch());$('gallery-heading').focus();}
+  setMode(mode) {if(!this.getState())return;this.mode=mode;this.render();this.onView(this.viewPatch());$('gallery-heading').focus();}
   effective(item) {return this.measured.has(item.url)?{...item,...this.measured.get(item.url),dimensionSource:'decoded'}:item;}
   dimensions(item) {return item.dimensionSource==='decoded'||item.dimensionSource==='measured'?`${item.width} × ${item.height}`:t('寸法未確認');}
   measure(url,image) {

@@ -10,10 +10,13 @@ export const defaultUI = () => ({view:'all',query:'',width:0,maxWidth:0,height:0
 export function actualFilenameBasename(value) {
   return typeof value === 'string' ? value.split(/[\\/]/).pop().slice(0,2048) : '';
 }
+// Null slots in restored arrays carry no record. Keep all real entries,
+// including unresolved writes and their ownership information.
+const present = value => value != null;
 export function minimizeSessionPrivacy(input) {
   const state={...input};
   for (const field of ['jobs','history']) if (Array.isArray(input[field])) {
-    state[field]=input[field].map(job=>{
+    state[field]=input[field].filter(present).map(job=>{
       const next={...job};
       if (Object.hasOwn(job,'actualFilename')) {
         const name=actualFilenameBasename(job.actualFilename);
@@ -30,19 +33,22 @@ export function minimizeSessionPrivacy(input) {
 export function needsSessionPrivacyMigration(input) {
   return Boolean(input.closed && (Object.hasOwn(input,'url') || Object.hasOwn(input,'title')))
     || ['jobs','history'].some(field=>Array.isArray(input[field]) && input[field].some(job=>
-      Object.hasOwn(job,'actualFilename') && (!actualFilenameBasename(job.actualFilename) || job.actualFilename!==actualFilenameBasename(job.actualFilename))));
+      job == null || Object.hasOwn(job,'actualFilename') && (!actualFilenameBasename(job.actualFilename) || job.actualFilename!==actualFilenameBasename(job.actualFilename))));
 }
 export function sessionDefaults(input) {
   input=minimizeSessionPrivacy(input);
   const state = {...input,revision:Number.isSafeInteger(input.revision) ? input.revision : 0,
     selectionRevision:Number.isSafeInteger(input.selectionRevision) ? input.selectionRevision : 0,
-    items:[...(input.items || [])],selectedItems:[...(input.selectedItems || [])],selectedURLs:[...new Set(input.selectedURLs || [])],
+    items:(input.items || []).filter(present),selectedItems:(input.selectedItems || []).filter(present),
+    selectedURLs:[...new Set((input.selectedURLs || []).filter(present))],
+    notices:(input.notices || []).filter(present),
     ui:{...defaultUI(),...(input.ui || {}),excludeAdLike:input.ui?.excludeAdLike===true},jobs:(input.jobs || []).map(job=>({...job,
       // Retries replace the attempt id, never the identity used by the durable
       // batch transfer ledger. Old job IDs are stable migration identities.
       logicalJobId:job.logicalJobId || job.id,
       // An old completed job has already been shown. It cannot deselect a later deliberate selection.
       completionApplied:job.completionApplied ?? job.status === 'complete'}))};
+  if (input.retiredImageOwners) state.retiredImageOwners=input.retiredImageOwners.filter(present);
   if (state.ui.saveScope === 'failed' && (state.ui.failedBatchId !== state.batch?.id || !state.jobs.some(job=>job.status === 'interrupted'))) { state.ui.saveScope='selection'; state.ui.failedBatchId=null; }
   if (state.selectedItems.length) {
     const selectedSet = new Set(state.selectedURLs);
@@ -55,6 +61,7 @@ export function selectableItems(state) {
   return [...new Map([...(state.selectedItems || []),...(state.items || [])].map(item=>[item.url,item])).values()];
 }
 export function applyUIPatch(state, patch = {}, baseRevision) {
+  if (patch == null) throw new Error('未対応の操作です。');
   const next = sessionDefaults(state);
   if (Object.hasOwn(patch,'selectedURLs')) {
     if (!Array.isArray(patch.selectedURLs) || patch.selectedURLs.some(url=>typeof url !== 'string')) throw new Error('選択情報が正しくありません。');

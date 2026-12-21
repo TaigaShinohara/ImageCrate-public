@@ -115,6 +115,15 @@ try {
   await disconnected.waitForSelector('#error:not([hidden])');
   assert.match(await disconnected.locator('#error').innerText(), /元ページ/);
   assert.equal(await disconnected.locator('.source-bar:visible, .gallery:visible, #footer:visible').count(), 0);
+  const disconnectedErrors=await disconnected.evaluate(()=>{
+    const errors=[];
+    window.addEventListener('error',event=>errors.push(event.message));
+    document.querySelector('#view-selected').click();
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('pagehide'));
+    return errors;
+  });
+  assert.deepEqual(disconnectedErrors,[],'a disconnected tab can close before a session exists');
   await disconnected.close();
 
   const tabFor = page => worker.evaluate(async url => (await chrome.tabs.query({})).find(tab => tab.url === url), page.url());

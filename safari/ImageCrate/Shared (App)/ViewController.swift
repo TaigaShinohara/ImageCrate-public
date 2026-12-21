@@ -19,16 +19,20 @@ let extensionBundleIdentifier = "com.imagecrate.app.Extension"
 
 class ViewController: PlatformViewController, WKNavigationDelegate, WKScriptMessageHandler {
 
-    @IBOutlet var webView: WKWebView!
+    @IBOutlet var webView: WKWebView?
 
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        self.webView.navigationDelegate = self
+        guard let webView = self.webView,
+              let page = Bundle.main.url(forResource: "Main", withExtension: "html"),
+              let resources = Bundle.main.resourceURL else { return }
 
-        self.webView.configuration.userContentController.add(self, name: "controller")
+        webView.navigationDelegate = self
 
-        self.webView.loadFileURL(Bundle.main.url(forResource: "Main", withExtension: "html")!, allowingReadAccessTo: Bundle.main.resourceURL!)
+        webView.configuration.userContentController.add(self, name: "controller")
+
+        webView.loadFileURL(page, allowingReadAccessTo: resources)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -54,7 +58,7 @@ class ViewController: PlatformViewController, WKNavigationDelegate, WKScriptMess
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
 #if os(macOS)
-        if (message.body as! String != "open-preferences") {
+        guard message.body as? String == "open-preferences" else {
             return
         }
 

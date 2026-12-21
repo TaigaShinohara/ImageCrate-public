@@ -94,10 +94,12 @@ export async function getLastDestination() {
   return handle ? {handle, destination:'directory'} : null;
 }
 
-export async function putLastDestination({handle = null, destination} = {}, policyChange = {}) {
+export async function putLastDestination(settings, policyChange = {}) {
+  const {handle = null, destination} = settings ?? {};
   if (!['directory','downloads','zip'].includes(destination) || (destination === 'directory' && !handle)) {
     throw new Error('保存先の設定が不正です。もう一度フォルダを選んでください。');
   }
+  if (policyChange == null) throw new Error('次回用の保存先設定が正しくありません。設定を開き直してください。');
   const explicit = Object.hasOwn(policyChange,'remember');
   if (explicit && (typeof policyChange.remember !== 'boolean' || !Number.isSafeInteger(policyChange.expectedRevision) || policyChange.expectedRevision < 0)) {
     throw new Error('次回用の保存先設定が正しくありません。設定を開き直してください。');
