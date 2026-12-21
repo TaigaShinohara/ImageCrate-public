@@ -205,8 +205,8 @@ button.secondary.preview-access-grant { max-width: 100%; color: var(--accent); b
 .preview-permission { flex-shrink: 0; max-width: 100%; font-size: .8125rem; color: var(--accent); white-space: normal; overflow-wrap: anywhere; }
 .thumb > .preview-permission { min-height: 44px; padding: 6px 8px; background: transparent; border-color: transparent; text-decoration: underline; text-underline-offset: 3px; }
 .thumb > .preview-permission:hover:not(:disabled) { background: var(--paper); border-color: var(--accent-border); }
-.thumb:has(.preview-error) { padding-top: 44px; min-height: min-content; gap: 0; }
-.thumb:has(.preview-error) .thumbnail-image { min-height: min-content; }
+.thumb:has(.preview-error) { aspect-ratio: auto; min-height: 156px; padding: 48px 6px 4px; gap: 0; }
+.thumb:has(.preview-error) .thumbnail-image { flex: 1 0 auto; }
 .preview-details { padding: 6px 10px; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; background: var(--surface-subtle); border-top: 1px dashed var(--line); }
 .preview-source { color: var(--accent); font-weight: 600; font-size: .8125rem; }
 .preview-scope { margin-top: 2px; line-height: 1.4; color: var(--muted); font-size: .8125rem; }
