@@ -27,7 +27,9 @@ export function saveSettings(input = {}, title = t('ページ')) {
     directoryName: String(input.directoryName || '').slice(0, 512),
     format: ['jpg','png','webp'].includes(input.format) ? input.format : 'original'};
 }
-export function requiresWorkspace(settings = {}) {
+export function requiresWorkspace(settings) {
+  // A session without a save batch can omit it or explicitly store null.
+  if (settings == null) return false;
   return settings.destination === 'directory' || settings.destination === 'zip' || ['jpg','png','webp'].includes(settings.format);
 }
 export function formatLabel(format) {

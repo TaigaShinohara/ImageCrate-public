@@ -42,6 +42,12 @@ function assertConvertedMetadata(bytes,format,label) {
 export async function runFormatChecks({manager,worker,origin,downloadFolder}) {
   const key=await manager.evaluate(()=>`workspace:${new URL(location.href).searchParams.get('id')}`);
   const readState=()=>worker.evaluate(async key=>(await chrome.storage.session.get(key))[key],key);
+  // Keep pending UI and worker writes from overwriting the null-batch fixture.
+  const replaceSession=async state=>{
+    await manager.evaluate(()=>globalThis.__flushQAUI());
+    await worker.evaluate(snapshot=>globalThis.__restoreQA(snapshot),{key,original:state});
+  };
+  await manager.evaluate(()=>globalThis.__flushQAUI());
   const original=await readState();
   const originalLocal=await manager.evaluate(()=>chrome.storage.local.get(null));
   const originalViewport=manager.viewportSize();
@@ -167,11 +173,24 @@ export async function runFormatChecks({manager,worker,origin,downloadFolder}) {
       {url:fixtures.jpg,width:16,height:12,type:'image',alt:'format-metadata-jpeg'},
       {url:fixtures.webp,width:16,height:12,type:'image',alt:'format-metadata-webp'}
     ];
-    await worker.evaluate(async({key,state,items})=>chrome.storage.session.set({[key]:{
-      ...state,items,jobs:[],history:[],batch:null,notices:[],scanned:true,
+    await replaceSession({
+      ...original,items,jobs:[],history:[],batch:null,notices:[],scanned:true,
       saveSettings:{destination:'downloads',format:'original',folderName:'形式検証',directoryName:''}
-    }}),{key,state:original,items});
+    });
     await reload();
+    assert.equal((await readState()).batch,null,'format checks start with an explicit null batch');
+    // Check before navigation tears down the execution context. An exception in
+    // an event listener is reported on window, not thrown by dispatchEvent.
+    const idleUnload=await manager.evaluate(()=>{
+      const errors=[];
+      const onError=event=>errors.push(event.error?.stack || event.message);
+      window.addEventListener('error',onError);
+      try {
+        const allowed=window.dispatchEvent(new Event('beforeunload',{cancelable:true}));
+        return {allowed,errors};
+      } finally { window.removeEventListener('error',onError); }
+    });
+    assert.deepEqual(idleUnload,{allowed:true,errors:[]},'null batch allows leaving without a warning or exception');
     assert.equal(await manager.locator('.image-select:checked').count(),0,'format fixtures start unselected');
     await manager.waitForFunction(()=>{const image=document.querySelector('.card .thumb img');return image?.complete&&image.naturalWidth===16&&image.src.startsWith('blob:');});
     const unsupported=manager.locator('.card').nth(5);await unsupported.scrollIntoViewIfNeeded();
@@ -411,7 +430,7 @@ export async function runFormatChecks({manager,worker,origin,downloadFolder}) {
   } finally {
     // This helper is embedded before the existing worker-restart, collection,
     // responsive-layout and 500-item tests. Restore their exact fixture state.
-    await manager.evaluate(async({state,local,prefix,key})=>{
+    await manager.evaluate(async({state,local,prefix})=>{
       const {getDirectory,putDirectory,deleteDirectory}=await import('./directory-store.js');
       for(const [name,target] of [['session',`session:${state.id}`],['last','last'],['last-destination','last-destination'],['remember-destination','remember-destination'],['applied',state.saveSettings?.directoryKey],['batch',`batch:${state.batch?.id}`]]) {
         if(!target)continue;
@@ -421,8 +440,9 @@ export async function runFormatChecks({manager,worker,origin,downloadFolder}) {
       }
       const current=await chrome.storage.local.get(null);
       await chrome.storage.local.remove(Object.keys(current).filter(name=>!Object.hasOwn(local,name)));
-      await chrome.storage.local.set(local);await chrome.storage.session.set({[key]:state});
-    },{state:original,local:originalLocal,prefix:backupPrefix,key});
+      await chrome.storage.local.set(local);
+    },{state:original,local:originalLocal,prefix:backupPrefix});
+    await replaceSession(original);
     if(originalViewport)await manager.setViewportSize(originalViewport);
     await reload();
   }
