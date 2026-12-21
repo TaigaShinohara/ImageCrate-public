@@ -1,3 +1,5 @@
+/// <reference path="../types/ui.d.ts" />
+/// <reference path="../types/workspace-elements.d.ts" />
 import { fileLabel, extensionOf, matchesImage, summarizeJobs, formatBytes, publicError, saveSettings, destinationLabel, permissionOrigins, requiresWorkspace, formatLabel } from './utils.js';
 import { getDirectory, putDirectory, deleteDirectory, getLastDestination, putLastDestination, getRememberDestination } from './directory-store.js';
 import { Gallery, candidateCatalog } from './gallery.js';
@@ -13,68 +15,114 @@ import { transferBudgetRemaining, transferOutputBudgetRemaining } from './transf
 import { createOnboardingController, getPainOption, shouldAutoShowOnboarding } from './onboarding.js';
 import { t, tr, locale, localizeDocument, lacksDownloads } from './i18n.js';
 
+/** @template {keyof WorkspaceElements} K @param {K} id */
+const $ = id => /** @type {WorkspaceElements[K]} */ (document.getElementById(id));
 localizeDocument();
 if (lacksDownloads()) {
-  document.getElementById('help-preview').textContent=t('プレビューは、アクセスを許可した配信元の画像を表示します。許可が必要なときは、一覧上部のボタンを押してください。保存するには配信元の許可が必要です。');
-  document.getElementById('help-save').textContent=t('保存先・フォルダ名・保存形式は画面下の「変更」から指定できます。最初は元の形式のまま、ページ名のZIPファイルにまとめます。');
+  $('help-preview').textContent=t('プレビューは、アクセスを許可した配信元の画像を表示します。許可が必要なときは、一覧上部のボタンを押してください。保存するには配信元の許可が必要です。');
+  $('help-save').textContent=t('保存先・フォルダ名・保存形式は画面下の「変更」から指定できます。最初は元の形式のまま、ページ名のZIPファイルにまとめます。');
 }
 
 const KIND = 'images';
-const $ = id => document.getElementById(id);
 const sessionId = new URL(location.href).searchParams.get('id');
 const instance = crypto.randomUUID();
 const resourceOwner=`${sessionId}:${instance}:conversion`;
 const previewOwner=`${sessionId}:${instance}:preview`;
-const hasDownloadId=job=>Number.isSafeInteger(job?.downloadId)&&job.downloadId>=0;
+/** @param {Job|undefined} job */
+const hasDownloadId=job=>typeof job?.downloadId==='number'&&Number.isSafeInteger(job.downloadId)&&job.downloadId>=0;
 const isMobileClient = () => (typeof navigator !== 'undefined' && (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '') || /Macintosh/.test(navigator.userAgent || '') && navigator.maxTouchPoints > 1));
 const hasChromeDownloads = () => (typeof chrome !== 'undefined' && Boolean(chrome?.downloads?.download));
-let state, selected = new Set(), visible = [], loading = false, requestPending = false, pollRunning = false;
-let draft=null, draftHandle=null, draftPermission='prompt', settingsGeneration=0;
-let draftRemember=true, draftRememberPolicy=null, rememberLoading=false;
-let uiWrites=Promise.resolve(), pendingSelections=0, measureTimer, measureUpdates=new Map();
-let settings, directoryHandle = null, directoryPermission = 'prompt', managedRunning = false, managedController = null;
+/** @type {Session} */
+let state;
+/** @type {Set<string>} */
+let selected = new Set();
+/** @type {Candidate[]} */
+let visible = [];
+let loading = false, requestPending = false, pollRunning = false;
+/** @type {Settings|null} */
+let draft=null;
+/** @type {FileSystemDirectoryHandle|null} */
+let draftHandle=null;
+let draftPermission='prompt', settingsGeneration=0;
+/** @type {{remember:boolean,revision:number}|null} */
+let draftRememberPolicy=null;
+let draftRemember=true, rememberLoading=false;
+/** @type {Promise<unknown>} */
+let uiWrites=Promise.resolve();
+/** @type {number|undefined} */
+let measureTimer;
+let pendingSelections=0;
+/** @type {Map<string,Parameters<GalleryOptions['onMeasure']>[0]>} */
+const measureUpdates=new Map();
+/** @type {Settings} */
+let settings;
+/** @type {FileSystemDirectoryHandle|null} */
+let directoryHandle = null;
+/** @type {AbortController|null} */
+let managedController = null;
+let directoryPermission = 'prompt', managedRunning = false;
+/** @type {FileSystemDirectoryHandle|null} */
 let batchDirectoryHandle = null, batchDirectoryPermission = 'prompt';
 let settingsWrites = Promise.resolve();
 let closingSettings = false;
 let onboardingHint = '';
 // Jobs already inside a ZIP that has not been handed over yet, and that handover.
+/** @type {Map<string,Partial<Job>>} */
 const zipStaged = new Map();
+/** @type {ReturnType<typeof createZipDelivery>|null} */
 let zipDelivery = null;
 
 // A converted download owns its Blob URL until Chrome reports a terminal state.
+/** @type {Map<string,{url:string,release:Converted['releaseResources']}>} */
 const convertedURLs = new Map();
+/** @param {string} jobId */
 function releaseConverted(jobId){
   const owned=convertedURLs.get(jobId);if(!owned)return;
   URL.revokeObjectURL(owned.url);convertedURLs.delete(jobId);
   try{Promise.resolve(owned.release?.()).catch(()=>{});}catch{}
 }
+/**
+ * @template {string} K
+ * @param {K} type
+ * @param {object} [extra]
+ * @returns {Promise<K extends 'preview-access' ? boolean : K extends 'source'|'prune-directories' ? unknown : Session>}
+ */
 async function send(type, extra = {}) {
   const response = await chrome.runtime.sendMessage({type, sessionId, instance, ...extra});
   if (!response?.ok) throw new Error(response?.error || '拡張の接続が切れました。作業タブを開き直してください。');
   return response.data;
 }
+/** @param {unknown} error */
 function error(error) { $('error').textContent=publicError(error); $('error').hidden=false; }
 function clearError() { $('error').hidden=true; $('save-error').hidden=true; saveStatus(''); }
 // Results of the footer's save controls are reported next to those controls.
+/** @param {unknown} error */
 function saveError(error) { $('save-error').textContent=publicError(error); $('save-error').hidden=false; }
+/** @param {string} text */
 function saveStatus(text) { $('save-status').textContent=text; $('save-status').hidden=!text; }
+/** @template {keyof HTMLElementTagNameMap} K @param {K} tag @param {string} [cls] @param {string} [text] */
 function element(tag, cls, text) { const e = document.createElement(tag); if(cls)e.className=cls; if(text !== undefined)e.textContent=text; return e; }
+/** @param {string} name */
 function icon(name) {
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
   svg.classList.add('icon');svg.setAttribute('aria-hidden','true');
   const use=document.createElementNS(svg.namespaceURI,'use');use.setAttribute('href',`#icon-${name}`);svg.append(use);return svg;
 }
-let widthSlider = null, heightSlider = null;
+/** @type {ReturnType<typeof createDualRangeController>} */
+let widthSlider = null;
+/** @type {ReturnType<typeof createDualRangeController>} */
+let heightSlider = null;
 // Dragging and typing fire per pixel and per key. Rebuild the list once the
 // input settles, and write the UI state once per adjustment.
 const FILTER_DELAY_MS = 120;
+/** @type {number|null} */
 let filterTimer = null;
 function applyFilters() {
-  clearTimeout(filterTimer);filterTimer=null;
+  clearTimeout(filterTimer ?? undefined);filterTimer=null;
   if(!state)return;
   renderImages();persistUI(gallery.viewPatch()).catch(error);
 }
-function scheduleFilters() { clearTimeout(filterTimer);filterTimer=setTimeout(applyFilters,FILTER_DELAY_MS); }
+function scheduleFilters() { clearTimeout(filterTimer ?? undefined);filterTimer=setTimeout(applyFilters,FILTER_DELAY_MS); }
 function flushFilters() { if(filterTimer!==null)applyFilters(); }
 function updateResetButtons() {
   const widthActive = (Number($('width')?.value) || 0) > 0 || (Number($('max-width')?.value) || 0) > 0;
@@ -85,13 +133,15 @@ function updateResetButtons() {
 }
 function resetFilters() {
   $('query').value='';
-  if (widthSlider) widthSlider.reset(); else { $('width').value=0; $('max-width').value=0; }
-  if (heightSlider) heightSlider.reset(); else { $('height').value=0; $('max-height').value=0; }
+  if (widthSlider) widthSlider.reset(); else { $('width').value='0'; $('max-width').value='0'; }
+  if (heightSlider) heightSlider.reset(); else { $('height').value='0'; $('max-height').value='0'; }
   $('type').value='';
   $('exclude-ad-like').checked=false;
   renderImages();
 }
+/** @param {Partial<UI>} filters */
 function renderFilterState(filters) {
+  /** @type {{id:'width'|'height'|'max-width'|'max-height'|'type'|'exclude-ad-like',label:string}[]} */
   const conditions=[];
   if(filters.width)conditions.push({id:'width',label:t('幅 {n}px以上',{n:filters.width})});
   if(filters.maxWidth)conditions.push({id:'max-width',label:t('幅 {n}px以下',{n:filters.maxWidth})});
@@ -101,10 +151,10 @@ function renderFilterState(filters) {
   if(filters.excludeAdLike)conditions.push({id:'exclude-ad-like',label:t('広告らしい画像を除外')});
   const quickAd=$('quick-ad-filter');
   if(quickAd){quickAd.setAttribute('aria-pressed',String(filters.excludeAdLike===true));quickAd.dataset.active=String(filters.excludeAdLike===true);}
-  $('filter-count').textContent=conditions.length;$('filter-count').hidden=!conditions.length;
+  $('filter-count').textContent=String(conditions.length);$('filter-count').hidden=!conditions.length;
   $('active-filters').hidden=!conditions.length;
   updateResetButtons();
-  const previousChip=document.activeElement?.closest('.filter-chip');
+  const previousChip=/** @type {HTMLElement|null|undefined} */ (document.activeElement?.closest('.filter-chip'));
   const focusedCondition=previousChip?.dataset.filter;
   $('active-filters').replaceChildren();
   for(const condition of conditions) {
@@ -114,7 +164,7 @@ function renderFilterState(filters) {
       if(condition.id==='exclude-ad-like')$(condition.id).checked=false;
       else if(condition.id==='type')$(condition.id).value='';
       else {
-        $(condition.id).value=0;
+        $(condition.id).value='0';
         widthSlider?.syncFromInputs();
         heightSlider?.syncFromInputs();
       }
@@ -123,10 +173,12 @@ function renderFilterState(filters) {
     $('active-filters').append(chip);
   }
   if(focusedCondition) {
-    const replacement=[...$('active-filters').children].find(chip=>chip.dataset.filter===focusedCondition);
-    (replacement || $('active-filters').firstElementChild || $('filters').querySelector('summary')).focus();
+    const replacement=[.../** @type {HTMLCollectionOf<HTMLButtonElement>} */ ($('active-filters').children)].find(chip=>chip.dataset.filter===focusedCondition);
+    const focusTarget = replacement || $('active-filters').firstElementChild || $('filters').querySelector('summary');
+    if (focusTarget && 'focus' in focusTarget && typeof focusTarget.focus === 'function') focusTarget.focus();
   }
 }
+/** @type {Map<string,Job>} */
 const jobByUrl = new Map();
 function rebuildJobMap() {
   jobByUrl.clear();
@@ -134,7 +186,9 @@ function rebuildJobMap() {
   for (const job of state.jobs || []) if (!jobByUrl.has(job.url)) jobByUrl.set(job.url, job);
   for (const job of state.history || []) if (!jobByUrl.has(job.url)) jobByUrl.set(job.url, job);
 }
+/** @type {number|null} */
 let pollTimer = null;
+/** @param {number} [activeJobs] */
 function syncPolling(activeJobs) {
   const needsPoll = activeJobs !== undefined ? activeJobs > 0 : Boolean(state && summarizeJobs(state.jobs).active > 0);
   if (needsPoll && !pollTimer) {
@@ -147,12 +201,14 @@ function syncPolling(activeJobs) {
       finally { pollRunning = false; }
     }, 1000);
   } else if (!needsPoll && pollTimer) {
-    clearInterval(pollTimer);
+    clearInterval(pollTimer ?? undefined);
     pollTimer = null;
   }
 }
 function isBusy() { return loading || requestPending || managedRunning || closingSettings || (state && summarizeJobs(state.jobs).active > 0); }
+/** @param {string} url */
 function jobFor(url) { return jobByUrl.get(url); }
+/** @param {Job|undefined} job */
 function jobLabel(job) {
   if (!job) return '';
   if (job.status === 'complete') return `${job.zipShared?t('共有済み'):t('保存完了')}${job.typeKnown===false?` · ${t('形式不明')}`:''}${job.actualFilename?' · '+job.actualFilename.split(/[\\/]/).pop():''}`;
@@ -160,9 +216,11 @@ function jobLabel(job) {
   if (job.status === 'queued') return t('順番待ち');
   if (zipStaged.has(job.id)) return t('ZIPに追加済み · 保存待ち');
   if(state.batch?.format && state.batch.format !== 'original' && !hasDownloadId(job)) return t('変換・保存中 · {size}',{size:formatBytes(job.bytesReceived)});
-  return `${t('保存中 · {size}',{size:formatBytes(job.bytesReceived)})}${job.totalBytes > 0 ? ' / '+formatBytes(job.totalBytes) : ''}`;
+  return `${t('保存中 · {size}',{size:formatBytes(job.bytesReceived)})}${(job.totalBytes ?? 0) > 0 ? ' / '+formatBytes(job.totalBytes) : ''}`;
 }
+/** @param {Candidate} item */
 function statusElement(item) { const job=jobFor(item.url);const span = element('span','item-status',jobLabel(job)); span.dataset.url=item.url;span.dataset.state=job?.status || '';  return span; }
+/** @param {Session} next */
 function applyState(next) {
   if(state && (next.revision || 0) < (state.revision || 0)) return;
   const selectionBefore=gallery.mode==='selected'?[...selected].join('\n'):null;
@@ -172,13 +230,14 @@ function applyState(next) {
   }
   updateSummary();
   for(const entry of gallery.cards.values()) {
-    const el=entry.status,job=jobFor(el.dataset.url),label=jobLabel(job),status=job?.status || '';
+    const el=entry.status,job=jobFor(el.dataset.url ?? ''),label=jobLabel(job),status=job?.status || '';
     if(el.textContent!==label)el.textContent=label;
     if(el.dataset.state!==status)el.dataset.state=status;
   }
   if(selectionBefore!==null && selectionBefore!==[...selected].join('\n')){gallery.render();visible=gallery.visible;}
   gallery.sync();
 }
+/** @param {Partial<UI>&{selectedURLs?:string[]}} patch */
 function persistUI(patch) {
   if(!state)return Promise.resolve();
   const selecting=Array.isArray(patch.selectedURLs);
@@ -191,7 +250,7 @@ function persistUI(patch) {
   uiWrites=task;return task;
 }
 const previews=createPreviewController({ownerId:previewOwner,sourceAccess:url=>send('preview-access',{url}),
-  sendCredentials:url=>{try{return new URL(url).origin===new URL(state.url).origin;}catch{return false;}},onInvalidate:()=>gallery.refreshPreviews()});
+  sendCredentials:url=>{try{return new URL(url).origin===new URL(state.url ?? '').origin;}catch{return false;}},onInvalidate:()=>gallery.refreshPreviews()});
 const gallery=new Gallery({getState:()=>state,getSelected:()=>selected,previews,
   onSelect:urls=>persistUI({selectedURLs:urls}),onView:patch=>persistUI(patch).catch(error),onError:error,
   onRender:items=>{visible=items;updateSummary();},
@@ -202,10 +261,11 @@ const gallery=new Gallery({getState:()=>state,getSelected:()=>selected,previews,
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden)gallery.suspendPreviews();else if(state&&!managedRunning)gallery.resumePreviews();
 });
-window.addEventListener('pagehide',()=>{clearInterval(pollTimer);pollTimer=null;clearTimeout(measureTimer);clearTimeout(scrollTimer);gallery.suspendPreviews();void previews.dispose().catch(()=>{});});
+window.addEventListener('pagehide',()=>{clearInterval(pollTimer ?? undefined);pollTimer=null;clearTimeout(measureTimer);clearTimeout(scrollTimer);gallery.suspendPreviews();void previews.dispose().catch(()=>{});});
 // activeTab is temporary and does not emit permissions.onRemoved on source
 // navigation. Discard its old output immediately; each new load checks the live
 // source through the worker before relying on that temporary access again.
+/** @param {number} tabId */
 const sourceChanged=tabId=>{if(state?.tabId===tabId){previews.invalidate();gallery.refreshPreviews();}};
 chrome.tabs?.onUpdated?.addListener((tabId,change)=>{if(change?.url||change?.status==='loading')sourceChanged(tabId);});
 chrome.tabs?.onRemoved?.addListener(sourceChanged);
@@ -252,7 +312,7 @@ function updateSummary() {
     $('save').disabled=!(failedScope?batch.interrupted:selected.size) || busy;
     $('select-visible').disabled=busy || !gallery.visible.length;
     $('clear').disabled=busy || !selected.size;
-  } else for(const el of document.querySelectorAll('.direct-save')) el.disabled=busy;
+  } else for(const el of /** @type {NodeListOf<HTMLInputElement|HTMLSelectElement|HTMLButtonElement>} */ (document.querySelectorAll('.direct-save'))) el.disabled=busy;
   syncPolling(batch.active);
 }
 function renderImages() {
@@ -270,7 +330,7 @@ async function scan(continuation=false) {
   if(isBusy()) return;
   const isInitial = !state.scanned;
   const scanStatus=$('message').parentElement;
-  scanStatus.classList.remove('sr-only');
+  scanStatus?.classList.remove('sr-only');
   loading=true;clearError();updateSummary();$('message').textContent=t('画像を探しています…');
   try { await uiWrites.catch(()=>{});applyState(await send('scan',{continuation}));render();const added=state.scan?.addedURLs?.length || 0;
     const total=state.items.length;
@@ -280,7 +340,7 @@ async function scan(continuation=false) {
       : added && !isInitial ? t('{total}件の候補を取得 · 今回追加{added}件',{total,added})
       : t('{total}件の候補を取得',{total});
     // The initial total is already visible next to the gallery heading.
-    if(isInitial && !continuation && !state.scan?.workLimited && !state.scan?.scanLimited) scanStatus.classList.add('sr-only');
+    if(isInitial && !continuation && !state.scan?.workLimited && !state.scan?.scanLimited) scanStatus?.classList.add('sr-only');
   }
   catch(e){error(e);$('message').textContent=t('取得できませんでした。元ページからやり直せます。');}
   finally {loading=false;updateSummary();}
@@ -289,6 +349,7 @@ function render() {
   $('notices').textContent=state.notices.map(tr).join(' ');$('notices').hidden=!state.notices.length;
   renderImages();
 }
+/** @param {string[]} urls */
 async function saveURLs(urls) {
   if(!settings || isBusy()) return;
   if(settings.destination === 'directory' && (!directoryHandle || directoryPermission !== 'granted')) {
@@ -299,12 +360,13 @@ async function saveURLs(urls) {
   requestPending=true;clearError();updateSummary();
   try {
     if(!await permission) throw new Error(lacksDownloads()?'画像の配信元へのアクセスが許可されませんでした。選択は残っています。もう一度保存を押して許可してください。':'画像の配信元へのアクセスが許可されませんでした。選択は残っています。再度許可するか、Chromeのダウンロード先・元の形式で保存できます。');
-    if(settings.destination === 'directory' && await directoryHandle.queryPermission({mode:'readwrite'}) !== 'granted') {
+    if(settings.destination === 'directory' && await directoryHandle?.queryPermission({mode:'readwrite'}) !== 'granted') {
       directoryPermission='prompt';openSettings();throw new Error('フォルダへの書き込み許可を再確認してください。');
     }
     await uiWrites;applyState(await send('save',{urls,settings,sourceBatchId:state.ui?.saveScope==='failed'?state.batch?.id:undefined}));
-    if(requiresWorkspace(state.batch)) {
+    if(state.batch && requiresWorkspace(state.batch)) {
       if(state.batch.destination === 'directory') {
+        if (!directoryHandle) throw new Error('保存するフォルダを選んでください。');
         batchDirectoryHandle=directoryHandle;batchDirectoryPermission=directoryPermission;
         await putDirectory(`batch:${state.batch.id}`,directoryHandle);
       }
@@ -316,6 +378,7 @@ async function saveURLs(urls) {
     if(requiresWorkspace(state?.batch) && summarizeJobs(state.jobs).active && !managedRunning) await interruptManagedJobs(publicError(e)).catch(()=>{});
   } finally {requestPending=false;updateSummary();}
 }
+/** @param {string} type */
 async function jobAction(type) {
   if(requestPending) return;
   if(type === 'retry' && managedRunning) return;
@@ -350,16 +413,19 @@ async function jobAction(type) {
   } catch(e) {saveError(e);} finally {requestPending=false;updateSummary();}
 }
 
+/** @param {string[]} urls */
 function requestImageAccess(urls) {
   const origins=permissionOrigins(urls);
   return origins.length ? chrome.permissions.request({origins}) : Promise.resolve(true);
 }
+/** @param {unknown} message */
 function settingsError(message) {
   const error=$('settings-error');
   error.textContent=message instanceof Error?publicError(message):tr(message);
   error.hidden=false;
   if($('save-settings').open)error.scrollIntoView({block:'nearest'});
 }
+/** @param {number} generation @param {boolean} [preserveDraft] */
 async function readRememberPreference(generation, preserveDraft=false) {
   rememberLoading=true;renderDestination();
   try {
@@ -385,6 +451,7 @@ function cancelSettings() {
   if(closingSettings)return;
   settingsGeneration++;draft=null;draftHandle=null;draftRememberPolicy=null;rememberLoading=false;$('save-settings').close();renderDestination();$('destination-change').focus();
 }
+/** @param {Settings} input @param {FileSystemDirectoryHandle|null} handle */
 async function commitSettings(input,handle) {
   const candidate={...input};let preparedKey;
   try {
@@ -393,8 +460,8 @@ async function commitSettings(input,handle) {
   } catch(e) {
     let current;try{current=await send('get');}catch{}
     const committed=current?.saveSettings && (!preparedKey||current.saveSettings.directoryKey===preparedKey)
-      && ['destination','folderName','format'].every(key=>(current.saveSettings[key] || (key==='format'?'original':''))===(candidate[key] || (key==='format'?'original':'')));
-    if(committed)return current;
+      && /** @type {const} */ (['destination','folderName','format']).every(key=>(current.saveSettings?.[key] || (key==='format'?'original':''))===(candidate[key] || (key==='format'?'original':'')));
+    if(committed && current)return current;
     // An unacknowledged commit may already own the handle. Only remove it once
     // a worker snapshot confirms that it belongs to no applied settings.
     if(preparedKey && current && current.saveSettings?.directoryKey!==preparedKey){await send('settings-abort',{directoryKey:preparedKey}).catch(()=>{});await deleteDirectory(preparedKey).catch(()=>{});}
@@ -407,8 +474,9 @@ async function closeSettings() {
   const rememberChange=draftRemember!==rememberPolicy.remember ? {remember:draftRemember,expectedRevision:rememberPolicy.revision} : {};
   if(candidate.destination==='directory' && !handle){settingsError('保存するフォルダを選んでください。');return;}
   closingSettings=true;renderDestination();$('settings-done').disabled=true;$('settings-done').textContent=t('設定を保存中…');
+  /** @param {Session} next */
   const accept=async next=>{
-    settings={...next.saveSettings};directoryHandle=handle;directoryPermission=permission;applyState(next);
+    settings={...(next.saveSettings ?? candidate)};directoryHandle=handle;directoryPermission=permission;applyState(next);
     try {await putLastDestination({handle,destination:settings.destination},rememberChange);}
     catch(e) {throw new Error(`今回の保存設定は適用しましたが、次回用の記憶設定は適用できませんでした。${publicError(e)}`);}
     draft=null;draftHandle=null;draftRememberPolicy=null;settingsGeneration++;$('save-settings').close();
@@ -460,7 +528,7 @@ function renderDestination() {
   $('folder-adjustment').hidden=!draft.folderName.trim() || resolved.folderName===draft.folderName;
   $('folder-adjustment').textContent=t('作成する名前: {name}',{name:resolved.folderName});
   const busy=closingSettings || requestPending;
-  for(const control of $('save-settings').querySelectorAll('input,select,button'))control.disabled=busy;
+  for(const control of /** @type {NodeListOf<HTMLInputElement|HTMLSelectElement|HTMLButtonElement>} */ ($('save-settings').querySelectorAll('input,select,button')))control.disabled=busy;
   $('destination-directory').disabled=busy || !draftHandle;$('choose-directory').disabled=busy || !window.showDirectoryPicker;
   $('destination-downloads').disabled=busy || !hasChromeDownloads();
   $('destination-zip').disabled=busy;
@@ -476,7 +544,7 @@ async function chooseDirectory() {
     const handle=await picked;if(generation!==settingsGeneration || !draft || !handle)return;
     const permission=await handle.queryPermission({mode:'readwrite'});if(generation!==settingsGeneration || !draft)return;
     draftHandle=handle;draftPermission=permission;draft.destination='directory';draft.directoryName=handle.name;
-  } catch(e){if(e?.name!=='AbortError' && generation===settingsGeneration)settingsError(publicError(e));}
+  } catch(e){if(!(e && typeof e==='object' && 'name' in e && e.name==='AbortError') && generation===settingsGeneration)settingsError(publicError(e));}
   finally {requestPending=false;renderDestination();}
 }
 async function reconnectDirectory() {
@@ -486,12 +554,14 @@ async function reconnectDirectory() {
   try {const result=await permission;if(generation===settingsGeneration && draft){draftPermission=result;if(result!=='granted')settingsError('書き込みが許可されませんでした。選択は残っています。');else $('settings-error').hidden=true;}}
   catch(e){settingsError(publicError(e));}finally{requestPending=false;renderDestination();}
 }
+/** @param {string} reason */
 async function interruptManagedJobs(reason) {
   // Downloads already handed to Chrome must settle there before a retry.
   if(state.jobs.some(j=>(hasDownloadId(j) || j.submission) && j.status === 'in_progress')) await managedState('cancel');
   const updates=state.jobs.filter(j=>['queued','in_progress'].includes(j.status) && !hasDownloadId(j) && !j.submission).map(j=>({id:j.id,status:'interrupted',error:reason}));
-  if(updates.length) await managedState('managed-update',{batchId:state.batch.id,updates});
+  if(updates.length && state.batch) await managedState('managed-update',{batchId:state.batch.id,updates});
 }
+/** @param {string} type @param {object} [extra] @param {MediaOperation} [operation] */
 async function managedState(type,extra={},operation) {
   const owned=!operation;
   operation??=createMediaOperation({timeoutMs:20000,idleTimeoutMs:20000});
@@ -502,8 +572,10 @@ async function managedState(type,extra={},operation) {
 }
 // Keeps the finished ZIP until it is handed over or the user stops. Returns
 // the actual delivery method, or null if no handoff took place.
+/** @param {Blob} blob @param {string} filename @param {number} count @param {AbortSignal} signal */
 async function deliverZip(blob,filename,count,signal) {
   const sharing=canShareFiles();
+  /** @type {Record<string,string>} */
   const messages={
     ready:t('ZIP（{count}件）を作成しました。まだ保存していません。「ZIPを保存・共有」を押してください。',{count}),
     working:t('ZIPの保存先を開いています…'),
@@ -524,17 +596,26 @@ async function deliverZip(blob,filename,count,signal) {
   try {await delivery.done;return delivery.method;}
   finally {zipDelivery=null;$('zip-delivery').hidden=true;saveStatus('');}
 }
+/** @param {FileSystemDirectoryHandle|null} [handle] */
 async function runManagedBatch(handle) {
+  if (!state.batch) return;
   managedRunning=true;managedController=new AbortController();$('cancel').disabled=false;updateSummary();
   gallery.suspendPreviews({keepShown:true});
   zipStaged.clear();
   const controller=managedController,batchId=state.batch.id;
-  let updates=Promise.resolve(),progressQueued=null,progressTask=null;
+  /** @type {Promise<unknown>} */
+  let updates=Promise.resolve();
+  /** @type {Partial<Job>|null} */
+  let progressQueued=null;
+  /** @type {Promise<void>|null} */
+  let progressTask=null;
+  /** @param {Partial<Job>} update */
   const report=update=> {
     progressQueued=null;
     const result=updates.then(()=>managedState('managed-update',{batchId,updates:[update]}));
     updates=result.catch(()=>{});return result;
   };
+  /** @param {Partial<Job>} update */
   const reportProgress=update=>{
     progressQueued=update;if(progressTask)return;
     progressTask=(async()=>{
@@ -556,8 +637,16 @@ async function runManagedBatch(handle) {
     const zipLimit=zipByteLimit();let zipBytes=0,zipFull=0;
     // Adding to the archive is not saving: the job stays in progress until the
     // whole ZIP has been handed over.
+    /**
+     * @param {Job} job
+     * @param {string} filename
+     * @param {Blob} data
+     * @param {Partial<Job>} details
+     * @param {Settle} settle
+     */
     const stage=async(job,filename,data,details,settle)=>{
       await settle('complete',data.size);
+      if (!zipArchive) throw new Error('処理に失敗しました。');
       await zipArchive.addFile(filename,data);
       zipBytes+=data.size;zipStaged.set(job.id,{id:job.id,status:'complete',...details,filename,actualFilename:filename});
       await report({id:job.id,status:'in_progress',bytesReceived:details.bytesReceived});
@@ -568,8 +657,9 @@ async function runManagedBatch(handle) {
     const [needInput,needOutput]=batch.format && batch.format !== 'original'
       ? [MEDIA_LIMITS.converter.maxInputBytes,MEDIA_LIMITS.converter.maxOutputBytes]
       : [MEDIA_LIMITS.original.maxBytes,MEDIA_LIMITS.original.maxBytes];
-    const budgetFull=()=>zipStaged.size>0&&(transferBudgetRemaining(state.batch.transferBudget)<needInput
+    const budgetFull=()=>zipStaged.size>0&&state.batch?.transferBudget&&(transferBudgetRemaining(state.batch.transferBudget)<needInput
       ||transferOutputBudgetRemaining(state.batch.transferBudget)<needOutput);
+    /** @param {Job} job @param {number} size @param {Settle} settle */
     const overflow=async(job,size,settle)=>{
       if(fitsZip(zipBytes,size,zipLimit))return false;
       zipFull=countRest();
@@ -591,21 +681,24 @@ async function runManagedBatch(handle) {
         await managedState('managed-reserve',{batchId,jobId:job.id},operation);reservationKnown=true;
         const transfer=state.jobs.find(current=>current.id===job.id)?.transfer;
         if(!transfer)throw new Error('保存予算を確認できません。新しい保存として準備してください。');
-        const attemptDeadline=Math.min(operation.deadline,transfer.deadline);operation.dispose();
+        const attemptDeadline=Math.min(operation.deadline,transfer.deadline ?? operation.deadline);operation.dispose();
         operation=createMediaOperation({signal:controller.signal,deadline:attemptDeadline});
+        /** @param {ProgressInfo} progress */
         const progressUpdate=progress=>{
           if(Date.now()-lastProgress < 300) return;lastProgress=Date.now();
           reportProgress({id:job.id,status:'in_progress',...progress});
         };
         fetchLease=await acquireMediaFetchLease(operation,resourceOwner);operation.check();
+        /** @type {ReadOptions} */
         const options={signal:operation.signal,operation,maxBytes:transfer.maxBytes,deadline:transfer.deadline,
           onBytes:progress=>{sourceBytes=progress.bytesReceived;},onProgress:progress=>{sourceBytes=Math.max(sourceBytes,progress.bytesReceived||0);progressUpdate(progress);}};
+        /** @param {string} outcome */
         const settle=async(outcome,outputBytes=0)=>{
           await updates;
           await managedState('managed-settle',{batchId,jobId:job.id,bytesReceived:sourceBytes,outcome,outputBytes});
         };
         if(batch.format && batch.format !== 'original') {
-          const item=catalogByUrl.get(job.url);
+          const item=catalogByUrl?.get(job.url);
           blob=await convertImage(job.url,batch.format,{...options,maxInputBytes:transfer.maxBytes,maxOutputBytes:transfer.maxOutputBytes,ownerId:resourceOwner,knownWidth:item?.width,knownHeight:item?.height});
           // Conversion has finished receiving its source. Local encoding output
           // and file writing retain their own byte/pixel ownership, not a fetch slot.
@@ -654,23 +747,25 @@ async function runManagedBatch(handle) {
           if(await overflow(job,result.blob.size,settle))break;
           await stage(job,result.filename,result.blob,{bytesReceived:sourceBytes,typeKnown:result.formatKnown},settle);
         } else {
+          if (!folder) throw new Error('保存するフォルダを選んでください。');
           const result=await writeImage(folder,job.filename,job.url,options);
           sourceBytes=result.bytesReceived;fileCommitted=true;await settle('complete',result.bytesReceived);
           await report({id:job.id,status:'complete',...result,typeKnown:result.formatKnown,actualFilename:result.filename});
         }
       } catch(e) {
         e ??= new Error('処理に失敗しました。');
-        resourcesSettled=e.resourcesSettled;
-        sourceBytes=Math.max(sourceBytes,Number.isSafeInteger(e.bytesReceived)?e.bytesReceived:0);
+        const failure = e && typeof e==='object' ? e : {};
+        resourcesSettled='resourcesSettled' in failure ? failure.resourcesSettled : undefined;
+        sourceBytes=Math.max(sourceBytes,'bytesReceived' in failure && typeof failure.bytesReceived==='number' && Number.isSafeInteger(failure.bytesReceived)?failure.bytesReceived:0);
         // Nothing of a ZIP exists outside this page, so its outcome is never in doubt.
-        const uncertain=!zipArchive&&Boolean(e.outcomeUnknown || fileCommitted || reserved&&!reservationKnown);
+        const uncertain=!zipArchive&&Boolean('outcomeUnknown' in failure && failure.outcomeUnknown || fileCommitted || reserved&&!reservationKnown);
         if(uncertain)controller.abort();
         const reason=uncertain?'書き込みの結果を確認できません。保存先のファイルを確認してから新しい保存として準備してください。'
-          :controller.signal.aborted?'停止しました。中断分を再試行できます。':e.name==='NotFoundError'?'保存先が見つかりません。保存先を選び直して、中断分を新しい保存として準備してください。':publicError(e);
+          :controller.signal.aborted?'停止しました。中断分を再試行できます。':'name' in failure && failure.name==='NotFoundError'?'保存先が見つかりません。保存先を選び直して、中断分を新しい保存として準備してください。':publicError(e);
         if(reserved){
           await updates;
           const current=state.jobs.find(j=>j.id===job.id);
-          await managedState('managed-settle',{batchId,jobId:job.id,bytesReceived:sourceBytes,outcome:uncertain||(hasDownloadId(current)||current?.submission)&&current.status==='in_progress'?'unknown':'interrupted'});
+          await managedState('managed-settle',{batchId,jobId:job.id,bytesReceived:sourceBytes,outcome:uncertain||(hasDownloadId(current)||current?.submission)&&current?.status==='in_progress'?'unknown':'interrupted'});
         }
         const current=state.jobs.find(j=>j.id===job.id);
         if(current?.status==='in_progress' && (hasDownloadId(current) || current.submission))controller.abort();
@@ -681,7 +776,7 @@ async function runManagedBatch(handle) {
           const ownedFetch=fetchLease;fetchLease=null;
           // On failure the writer may still own a native write/abort. Its
           // resourcesSettled promise, rather than UI rejection, ends this lease.
-          void ownedFetch.release(resourcesSettled).catch(()=>{});
+          void ownedFetch.release(Promise.resolve(resourcesSettled)).catch(()=>{});
         }
         if(blob&&!convertedURLs.has(job.id)){
           const output=blob;
@@ -711,22 +806,22 @@ async function runManagedBatch(handle) {
       if(!delivered) await interruptManagedJobs(controller.signal.aborted?'停止しました。中断分を再試行できます。':'ZIPに保存できませんでした。中断分を再試行できます。');
     }
     if(controller.signal.aborted) await interruptManagedJobs('停止しました。中断分を再試行できます。');
-  } catch(e) {const reason=e?.name==='NotFoundError'?'保存先フォルダが見つかりません。保存先を選び直して、中断分を新しい保存として準備してください。':publicError(e);saveError(new Error(reason));await interruptManagedJobs(reason).catch(()=>{});}
+  } catch(e) {const reason=e && typeof e==='object' && 'name' in e && e.name==='NotFoundError'?'保存先フォルダが見つかりません。保存先を選び直して、中断分を新しい保存として準備してください。':publicError(e);saveError(new Error(reason));await interruptManagedJobs(reason).catch(()=>{});}
   finally {zipStaged.clear();managedRunning=false;managedController=null;$('cancel').disabled=false;updateSummary();if(!document.hidden)gallery.resumePreviews();}
 }
 
 $('destination-change').addEventListener('click',openSettings);
 $('settings-done').addEventListener('click',closeSettings);
-for(const id of ['settings-close','settings-cancel'])$(id).addEventListener('click',cancelSettings);
+for(const id of /** @type {const} */ (['settings-close','settings-cancel']))$(id).addEventListener('click',cancelSettings);
 $('save-settings').addEventListener('cancel',event=>{event.preventDefault();cancelSettings();});
 $('choose-directory').addEventListener('click',()=>chooseDirectory().catch(settingsError));
 $('directory-reconnect').addEventListener('click',reconnectDirectory);
-for(const mode of ['downloads','directory','zip'])$(`destination-${mode}`).addEventListener('change',()=>{if(!draft)return;draft.destination=mode;draft.directoryName=draftHandle?.name || '';renderDestination();});
+for(const mode of /** @type {const} */ (['downloads','directory','zip']))$(`destination-${mode}`).addEventListener('change',()=>{if(!draft)return;draft.destination=mode;draft.directoryName=draftHandle?.name || '';renderDestination();});
 $('folder-name').addEventListener('input',()=>{if(draft){draft.folderName=$('folder-name').value;renderDestination();}});
 canEncodeWebP().then(supported=>{if(!supported)$('output-format').querySelector?.('option[value="webp"]')?.remove();});
 $('output-format').addEventListener('change',()=>{if(draft){draft.format=$('output-format').value;renderDestination();}});
 $('remember-destination').addEventListener('change',()=>{if(draft && draftRememberPolicy){draftRemember=$('remember-destination').checked;renderDestination();}});
-$('folder-reset').addEventListener('click',()=>{if(draft){draft.folderName=state.title;$('folder-name').value=draft.folderName;renderDestination();$('folder-name').focus();}});
+$('folder-reset').addEventListener('click',()=>{if(draft){draft.folderName=state.title ?? '';$('folder-name').value=draft.folderName;renderDestination();$('folder-name').focus();}});
 window.addEventListener('beforeunload',event=>{if(managedRunning || requiresWorkspace(state?.batch) && summarizeJobs(state.jobs).active){event.preventDefault();event.returnValue='';}});
 $('source').addEventListener('click',()=>send('source').catch(error));$('scan').addEventListener('click',()=>scan(false));$('next-page').addEventListener('click',()=>scan(true));
 $('zip-deliver').addEventListener('click',()=>void zipDelivery?.attempt());
@@ -739,8 +834,9 @@ $('prepare-failed').addEventListener('click',async()=>{
   catch(e){error(e);}
 });
 $('reset-filters').addEventListener('click',()=>{resetFilters();persistUI(gallery.viewPatch()).catch(error);$('query').focus();});
-for(const id of ['filters','help']) {
+for(const id of /** @type {const} */ (['filters','help'])) {
   const details=$(id),summary=details.querySelector('summary');
+  if (!summary) continue;
   details.addEventListener('toggle',()=>{
     summary.setAttribute('aria-expanded',String(details.open));if(state)persistUI(gallery.viewPatch()).catch(error);
     if(id==='filters' && details.open)requestAnimationFrame(()=>{
@@ -750,6 +846,7 @@ for(const id of ['filters','help']) {
   });
   details.addEventListener('keydown',event=>{if(event.key==='Escape'&&details.open){details.open=false;summary.focus();event.preventDefault();}});
 }
+/** @param {RangeControls} options */
 function createDualRangeController({ wrapId, highlightId, minThumbId, maxThumbId, minInputId, maxInputId, maxLimit = 4000 }) {
   const wrap = $(wrapId), highlight = $(highlightId), minThumb = $(minThumbId), maxThumb = $(maxThumbId);
   const minInput = $(minInputId), maxInput = $(maxInputId);
@@ -769,8 +866,8 @@ function createDualRangeController({ wrapId, highlightId, minThumbId, maxThumbId
   }
 
   function syncToInputs() {
-    minInput.value = currentMin;
-    maxInput.value = currentMax >= maxLimit ? 0 : currentMax;
+    minInput.value = String(currentMin);
+    maxInput.value = String(currentMax >= maxLimit ? 0 : currentMax);
     updateVisuals();
     scheduleFilters();
   }
@@ -783,6 +880,7 @@ function createDualRangeController({ wrapId, highlightId, minThumbId, maxThumbId
     updateVisuals();
   }
 
+  /** @param {number} clientX */
   function posToVal(clientX) {
     const rect = wrap.getBoundingClientRect();
     if (rect.width <= 0) return 0;
@@ -790,7 +888,9 @@ function createDualRangeController({ wrapId, highlightId, minThumbId, maxThumbId
     return Math.round((ratio * maxLimit) / 10) * 10;
   }
 
+  /** @param {HTMLElement} thumb @param {boolean} isMin */
   function setupThumb(thumb, isMin) {
+    /** @type {number|null} */
     let pointerId = null;
     thumb.addEventListener('pointerdown', e => {
       e.preventDefault();
@@ -800,6 +900,7 @@ function createDualRangeController({ wrapId, highlightId, minThumbId, maxThumbId
     });
     thumb.addEventListener('pointermove', e => {
       if (pointerId === null) return;
+      if (!('clientX' in e) || typeof e.clientX !== 'number') return;
       const val = posToVal(e.clientX);
       if (isMin) {
         currentMin = Math.min(val, currentMax);
@@ -841,6 +942,7 @@ function createDualRangeController({ wrapId, highlightId, minThumbId, maxThumbId
 
   wrap.addEventListener('pointerdown', e => {
     if (e.target === minThumb || e.target === maxThumb) return;
+    if (!('clientX' in e) || typeof e.clientX !== 'number') return;
     const val = posToVal(e.clientX);
     const distMin = Math.abs(val - currentMin);
     const distMax = Math.abs(val - currentMax);
@@ -875,8 +977,8 @@ function createDualRangeController({ wrapId, highlightId, minThumbId, maxThumbId
     reset() {
       currentMin = 0;
       currentMax = maxLimit;
-      minInput.value = 0;
-      maxInput.value = 0;
+      minInput.value = '0';
+      maxInput.value = '0';
       updateVisuals();
     }
   };
@@ -905,7 +1007,7 @@ $('reset-height')?.addEventListener('click', () => { heightSlider?.reset(); appl
 
 $('query').addEventListener('input',scheduleFilters);
 $('query').addEventListener('change',flushFilters);
-for(const id of ['type','exclude-ad-like'])$(id).addEventListener('input',applyFilters);
+for(const id of /** @type {const} */ (['type','exclude-ad-like']))$(id).addEventListener('input',applyFilters);
 $('quick-ad-filter')?.addEventListener('click',()=>{
   const el=$('exclude-ad-like');
   if(el&&state){el.checked=!el.checked;applyFilters();}
@@ -921,12 +1023,13 @@ const onboarding = createOnboardingController({
     if (!skipped && answers?.painPoint) {
       // The guide only points at controls. It never hides images by itself.
       const pain = getPainOption(answers.painPoint);
+      if (!pain) return;
       onboardingHint = pain.workspaceHint;
       updateSummary();
       if (pain.highlight) document.querySelector(pain.highlight)?.classList.add('ob-destination-pulse');
     }
     const firstCardInput = document.querySelector('.image-select:not(:disabled)');
-    if (firstCardInput) firstCardInput.focus();
+    if (firstCardInput && 'focus' in firstCardInput && typeof firstCardInput.focus==='function') firstCardInput.focus();
     else $('gallery-heading')?.focus();
   }
 });
@@ -939,9 +1042,11 @@ $('open-onboarding')?.addEventListener('click', () => {
   }
   onboarding?.open(true);
 });
+/** @type {number|undefined} */
 let scrollTimer;window.addEventListener('scroll',()=>{if(!state)return;clearTimeout(scrollTimer);scrollTimer=setTimeout(()=>persistUI(gallery.viewPatch()).catch(error),200);},{passive:true});
+let workspaceLoaded=false;
 try {
-  state=await send('hello');rebuildJobMap();selected=new Set(state.selectedURLs || []);$('source-title').textContent=state.title;$('source-title').title=state.title;
+  state=await send('hello');workspaceLoaded=true;rebuildJobMap();selected=new Set(state.selectedURLs || []);$('source-title').textContent=state.title ?? '';$('source-title').title=state.title ?? '';
   let remembered;
   try {
     await send('prune-directories');
@@ -964,18 +1069,19 @@ try {
           ? 'zip'
           : 'downloads';
     const initial=state.batch?saveSettings(state.batch,state.title):{destination:defaultDestination,
-      folderName:state.title,directoryName:directoryHandle?.name || '',format:'original'};
+      folderName:state.title ?? '',directoryName:directoryHandle?.name || '',format:'original'};
     // Older sessions could start a batch before recording settings. Its fixed
     // snapshot is authoritative while active; commit it on a later reload.
     if(state.batch&&summarizeJobs(state.jobs).active)sessionSettings=initial;
-    else {state=await commitSettings(initial,directoryHandle);sessionSettings=state.saveSettings;}
+    else {state=await commitSettings(initial,directoryHandle);sessionSettings=state.saveSettings ?? initial;}
   }
-  settings={format:'original',...sessionSettings};
+  settings={...sessionSettings};
+  settings.format ??= 'original';
   settings.folderName ??= state.title || '';
   if(settings.destination==='downloads'&&!hasChromeDownloads())settings.destination='zip';
   if(settings.destination==='directory'&&directoryHandle)settings.directoryName=directoryHandle.name;
   $('folder-name').value=settings.folderName;$('output-format').value=settings.format;renderDestination();
-  try{$('source-domain').textContent=new URL(state.url).hostname;}catch{}
+  try{$('source-domain').textContent=new URL(state.url ?? '').hostname;}catch{}
   gallery.restore(state.ui);
   widthSlider?.syncFromInputs();
   heightSlider?.syncFromInputs();
@@ -987,10 +1093,10 @@ try {
 } catch(e) {
   error(e);
   $('scan').disabled=true;
-  if(!state) {
+  if(!workspaceLoaded) {
     // No workspace is connected. The alert already explains how to reopen it.
-    document.querySelector('.source-bar').hidden=true;
-    document.querySelector('.gallery').hidden=true;
+    document.querySelector('.source-bar')?.setAttribute('hidden','');
+    document.querySelector('.gallery')?.setAttribute('hidden','');
     $('footer').hidden=true;
   } else {
     $('message').textContent=t('元ページで拡張アイコンを押し直してください。');

@@ -9,13 +9,16 @@ const MIME_TYPES = new Map([
   ['image/x-icon', ['ico', 'image/x-icon']], ['image/vnd.microsoft.icon', ['ico', 'image/x-icon']]
 ]);
 
+/** @param {unknown} mime */
 function declaredFormat(mime) {
   if (typeof mime !== 'string') return null;
   return MIME_TYPES.get(mime.split(';')[0].trim().toLowerCase()) || null;
 }
 
+/** @param {unknown} mime */
 export function extensionForMime(mime) { return declaredFormat(mime)?.[0] || ''; }
 
+/** @param {unknown} value */
 function prefixView(value) {
   if (value instanceof Uint8Array) return value;
   if (value instanceof ArrayBuffer) return new Uint8Array(value);
@@ -24,11 +27,14 @@ function prefixView(value) {
   return new Uint8Array();
 }
 
+/** @param {unknown} value */
 function formatFromBytes(value) {
   // A small prefix is sufficient for these signatures; never decode or
   // transform the downloaded image to determine its original file suffix.
   const bytes = prefixView(value).subarray(0, 64);
+  /** @param {number[]} signature */
   const starts = signature => signature.every((byte, i) => bytes[i] === byte);
+  /** @param {number} offset @param {string} text */
   const textAt = (offset, text) => [...text].every((letter, i) => bytes[offset + i] === letter.charCodeAt(0));
   if (starts([137,80,78,71,13,10,26,10])) return MIME_TYPES.get('image/png');
   if (starts([255,216,255])) return MIME_TYPES.get('image/jpeg');
@@ -46,6 +52,7 @@ function formatFromBytes(value) {
   if (bytes.length >= 16 && textAt(4, 'ftyp')) {
     const size = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0);
     if (size >= 16 && size % 4 === 0) {
+      /** @param {number} offset */
       const avifBrand = offset => textAt(offset, 'avif') || textAt(offset, 'avis');
       if (avifBrand(8)) return MIME_TYPES.get('image/avif');
       for (let offset = 16; offset + 4 <= Math.min(size, bytes.length); offset += 4) {
@@ -58,8 +65,10 @@ function formatFromBytes(value) {
   return null;
 }
 
+/** @param {unknown} value */
 export function extensionForBytes(value) {return formatFromBytes(value)?.[0] || '';}
 
+/** @param {string} filename @param {unknown} mime @param {unknown} prefixBytes */
 export function resolveImageFilename(filename, mime, prefixBytes) {
   const format = formatFromBytes(prefixBytes) || declaredFormat(mime);
   const extension = format?.[0] || 'img';

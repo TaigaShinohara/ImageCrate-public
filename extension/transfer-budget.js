@@ -1,6 +1,8 @@
 import {MEDIA_LIMITS, MEDIA_POLICY_VERSION, ResourceLimitError} from './media-limits.js';
 
-function integer(value) { return Number.isSafeInteger(value) && value >= 0; }
+/** @param {unknown} value @returns {value is number} */
+function integer(value) { return Number.isSafeInteger(value) && typeof value === "number" && value >= 0; }
+/** @param {string} message @param {string} code @returns {never} */
 function fail(message, code) { throw new ResourceLimitError(message, code); }
 /**
  * @param {{attempts: Record<string, {logicalJobId:string, status:string, maxBytes:number,
@@ -29,6 +31,7 @@ function validAttempts(budget) {
   }
   return bytes === budget.reservedBytes && output === budget.reservedOutputBytes;
 }
+/** @param {TransferBudget} budget */
 function validate(budget) {
   if (budget?.version !== MEDIA_POLICY_VERSION || !integer(budget.startedAt) || !integer(budget.deadline)
     || budget.deadline < budget.startedAt || !integer(budget.maxBytes) || !integer(budget.maxAttempts)
@@ -40,10 +43,19 @@ function validate(budget) {
     fail('保存予算を確認できません。新しい保存として準備してください。', 'invalid-budget');
   }
 }
+/** @param {unknown} value @returns {value is string} */
 function id(value) { return typeof value === 'string' && value.length > 0 && value.length <= 256; }
+/**
+ * @template Generic
+ * @param {Record<string,Generic>} object
+ * @param {string} key
+ * @returns {Generic|undefined}
+ */
 function own(object, key) { return Object.hasOwn(object, key) ? object[key] : undefined; }
+/** @param {TransferBudget} budget */
 function copy(budget) { return {...budget, attempts:{...budget.attempts}, logicalAttempts:{...budget.logicalAttempts}}; }
 
+/** @returns {TransferBudget} */
 export function createTransferBudget({now = Date.now(), maxBytes = MEDIA_LIMITS.batch.maxBytes,
   maxOutputBytes = MEDIA_LIMITS.batch.maxOutputBytes,
   timeoutMs = MEDIA_LIMITS.batch.timeoutMs, maxAttempts = MEDIA_LIMITS.batch.maxAttempts} = {}) {
@@ -56,15 +68,18 @@ export function createTransferBudget({now = Date.now(), maxBytes = MEDIA_LIMITS.
     consumedBytes:0, reservedBytes:0, outputBytes:0, reservedOutputBytes:0, attempts:{}, logicalAttempts:{}};
 }
 
+/** @param {TransferBudget} budget */
 export function transferBudgetRemaining(budget) {
   validate(budget); return Math.max(0, budget.maxBytes - budget.consumedBytes - budget.reservedBytes);
 }
+/** @param {TransferBudget} budget */
 export function transferOutputBudgetRemaining(budget) {
   validate(budget); return Math.max(0, budget.maxOutputBytes - budget.outputBytes - budget.reservedOutputBytes);
 }
 
 // Persist this returned ledger atomically BEFORE allowing fetch/start. A retry
 // uses a fresh attemptId and the same logicalJobId and ledger/deadline.
+/** @param {TransferBudget} budget @param {ReserveOptions} [options] */
 export function reserveTransferAttempt(budget, {attemptId, logicalJobId,
   maxBytes = MEDIA_LIMITS.original.maxBytes, maxOutputBytes = maxBytes, now = Date.now()} = {}) {
   validate(budget);
@@ -95,10 +110,11 @@ export function reserveTransferAttempt(budget, {attemptId, logicalJobId,
   return next;
 }
 
+/** @param {TransferBudget} budget @param {SettleOptions} [options] */
 export function settleTransferAttempt(budget, {attemptId, bytesReceived, outcome = 'complete', outputBytes = 0,
   outputUnknown = outcome === 'unknown'} = {}) {
-  validate(budget); const attempt = own(budget.attempts, attemptId);
-  if (!attempt || !['complete', 'interrupted', 'unknown'].includes(outcome) || !integer(outputBytes)
+  validate(budget); const attempt = attemptId === undefined ? undefined : own(budget.attempts, attemptId);
+  if (attemptId === undefined || !attempt || !['complete', 'interrupted', 'unknown'].includes(outcome) || !integer(outputBytes)
     || typeof outputUnknown !== 'boolean'
     || (bytesReceived !== undefined && !integer(bytesReceived))) fail('保存試行の結果を確認できません。', 'invalid-attempt');
   if (attempt.status !== 'reserved') return budget;

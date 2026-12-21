@@ -1,12 +1,24 @@
+/// <reference path="../types/collector.d.ts" />
 // Injected as a self-contained function into the authorized source document.
 // All helpers stay inside this function: executeScript serializes its source.
+/** @param {CollectOptions} [options] @returns {ScanPage} */
 export function collect(options = {}) {
+  // Node test timers can be detached. Browser timers are numeric.
+  /** @param {unknown} timer */
+  const unref = timer => {
+    if (timer && typeof timer === 'object' && 'unref' in timer && typeof timer.unref === 'function') timer.unref();
+  };
   const KEY = Symbol.for('imagecrate.collector.v2');
   const LIMIT = 500, NODE_LIMIT = 12000, TTL = 5 * 60 * 1000;
   const SEEN_LIMIT = 4096, SEEN_BYTES = 2 * 1024 * 1024, DATA_LIMIT = 524288;
-  const registry = globalThis[KEY] ||= { controller: null, replay: null, groups: new WeakMap(), nextGroup: 0 };
+  /** @type {typeof globalThis & {[KEY]?:CollectorRegistry}} */
+  const scope = globalThis;
+  /** @type {CollectorRegistry} */
+  const registry = scope[KEY] ||= { controller: null, replay: null, groups: new WeakMap(), nextGroup: 0 };
   // A <form> control named "getAttribute" shadows the method on that element.
+  /** @param {Element} el @param {string} name */
   const attr = (el, name) => (globalThis.Element?.prototype.getAttribute || el.getAttribute).call(el, name);
+  /** @param {string|null|undefined} [scanId] @param {Partial<ScanPage>} [extra] */
   const empty = (scanId = null, extra = {}) => ({ items: [], notices: [], cursor: null, retryCursor: null, hasMore: false, scanId, ...extra });
   const token = () => globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
   // These are cooperative application work limits. DOM/style/URL native calls
@@ -15,18 +27,20 @@ export function collect(options = {}) {
     callChars: 4194304, callAttempts: 16384, callMillis: 200,
     scanChars: 16777216, scanAttempts: 65536, scanNodes: 100000,
     roots: 256, documents: 32 };
+  /** @param {Record<string,number>|undefined} supplied */
   const boundedLimits = supplied => Object.fromEntries(Object.entries(DEFAULT_WORK).map(([name, maximum]) => {
     const value = Number(supplied?.[name]);
     return [name, Number.isFinite(value) && value > 0 ? Math.min(maximum, Math.max(1, Math.floor(value))) : maximum];
   }));
+  /** @param {ScanState|null} state */
   const cleanup = state => {
     if (!state) return;
-    clearTimeout(state.timer);
+    clearTimeout(state.timer ?? undefined);
     state.walkers.length = 0;
     state.active = null; state.pending = null; state.nextElement = null;
     state.docs.clear(); state.roots.clear(); state.seen.clear(); state.seenJson?.clear(); state.dataUrls.clear(); state.seenBytes = 0;
   };
-  const clearReplay = () => { clearTimeout(registry.replay?.timer); registry.replay = null; };
+  const clearReplay = () => { clearTimeout(registry.replay?.timer ?? undefined); registry.replay = null; };
   let state = registry.controller;
   if (options.dispose) {
     if (options.cursor && (state?.cursor === options.cursor || registry.replay?.requestCursor === options.cursor || registry.replay?.nextCursor === options.cursor) ||
@@ -37,7 +51,7 @@ export function collect(options = {}) {
     }
     return empty(state?.scanId, { disposed: false });
   }
-  if (registry.replay?.expiresAt <= Date.now()) clearReplay();
+  if (registry.replay && registry.replay.expiresAt <= Date.now()) clearReplay();
   // Only serialized page data survives a terminal page. Replaying it does not
   // traverse the DOM or require references to the source elements.
   const retryEmptyPage = options.cursor && registry.replay?.requestCursor === options.cursor && registry.replay.capacityEmpty;
@@ -68,6 +82,7 @@ export function collect(options = {}) {
     registry.controller = state;
   }
   const requestCursor = options.cursor || `${state.scanId}:page:${token()}`;
+  /** @type {Set<string>} */
   const notices = new Set();
   const limits = state.limits;
   const work = { chars: 0, attempts: 0, nodes: 0 };
@@ -78,6 +93,7 @@ export function collect(options = {}) {
     if (now() - startedAt >= limits.callMillis) { workLimited = true; return false; }
     return true;
   };
+  /** @param {'chars'|'attempts'} kind */
   const charge = (kind, amount = 1) => {
     const scanLimit = kind === 'chars' ? limits.scanChars : limits.scanAttempts;
     const callLimit = kind === 'chars' ? limits.callChars : limits.callAttempts;
@@ -86,11 +102,14 @@ export function collect(options = {}) {
     work[kind] += amount; state.work[kind] += amount;
     return true;
   };
+  /** @param {Element|null} element */
   const groupFor = element => {
+    if (!element) return '';
     let id = registry.groups.get(element);
     if (!id) { id = `imagecrate-${++registry.nextGroup}`; registry.groups.set(element, id); }
     return id;
   };
+  /** @param {Node} root @param {Document} doc */
   const pushRoot = (root, doc) => {
     if (state.roots.has(root)) return false;
     if (state.roots.size >= limits.roots) { notices.add('取得対象のDOMルート数を制限しました。'); return false; }
@@ -101,6 +120,7 @@ export function collect(options = {}) {
       return true;
     } catch { notices.add('取得できないDOMルートがありました。'); return false; }
   };
+  /** @param {Document} doc */
   const pushDocument = doc => {
     if (state.docs.has(doc)) return;
     if (state.docs.size >= limits.documents) { notices.add('取得対象の埋め込み文書数を制限しました。'); return; }
@@ -111,12 +131,14 @@ export function collect(options = {}) {
   const nextElement = () => {
     while (state.walkers.length) {
       const frame = state.walkers.at(-1);
-      const element = frame.walker.nextNode();
+      if (!frame) break;
+      const element = /** @type {Element|null} */ (frame.walker.nextNode());
       if (element) return { element, doc: frame.doc };
       state.walkers.pop();
     }
     return null;
   };
+  /** @param {string} raw @param {string} base */
   const normalize = (raw, base) => {
     // The length guards precede URL construction, including the base URL.
     if (!raw || raw.length > limits.urlChars || base.length > limits.urlChars) return null;
@@ -131,7 +153,9 @@ export function collect(options = {}) {
       return url;
     } catch { return null; }
   };
+  /** @param {string} ch */
   const whitespace = ch => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\f' || ch === '\r';
+  /** @param {string} descriptor */
   const validDescriptor = descriptor => {
     if (!descriptor) return true;
     // The regex and split only ever receive at most 64 code units.
@@ -139,6 +163,7 @@ export function collect(options = {}) {
     const parts = descriptor.trim().split(/\s+/).filter(Boolean);
     return !parts.length || parts.length === 1 && (/^[1-9]\d*w$/.test(parts[0]) || /^(?:\d+(?:\.\d+)?|\.\d+)x$/.test(parts[0]) && Number.parseFloat(parts[0]) > 0);
   };
+  /** @param {SourceParser} parser */
   const readChar = parser => {
     if (!charge('chars')) return null;
     // Check elapsed time during long tokens too. The parser position is stored
@@ -146,10 +171,11 @@ export function collect(options = {}) {
     if ((work.chars & 127) === 0 && !timeAvailable()) { work.chars--; state.work.chars--; return null; }
     return parser.text[parser.pos++];
   };
+  /** @param {SourceParser} parser */
   const parseSrcset = parser => {
     while (true) {
       if (parser.phase === 'skip') {
-        if (parser.pos >= parser.text.length) return { done: true };
+        if (parser.pos >= parser.text.length) return /** @type {const} */ ({ done: true });
         const ch = parser.text[parser.pos];
         if (whitespace(ch) || ch === ',') { if (readChar(parser) === null) return null; continue; }
         if (!charge('attempts')) return null;
@@ -191,12 +217,13 @@ export function collect(options = {}) {
       }
     }
   };
+  /** @param {SourceParser} parser */
   const parseBackground = parser => {
     // A forward-only CSS url() recognizer. Malformed quote/parenthesis runs are
     // consumed once; there is no backtracking regex over page-controlled text.
     while (true) {
       if (parser.phase === 'search') {
-        if (parser.pos >= parser.text.length) return { done: true };
+        if (parser.pos >= parser.text.length) return /** @type {const} */ ({ done: true });
         const ch = readChar(parser); if (ch === null) return null;
         const lower = ch.toLowerCase();
         parser.match = lower === 'url('[parser.match] ? parser.match + 1 : lower === 'u' ? 1 : 0;
@@ -207,7 +234,7 @@ export function collect(options = {}) {
         if (!charge('attempts')) return null;
         parser.phase = 'leading'; parser.escape = false; parser.invalid = false;
       }
-      if (parser.pos >= parser.text.length) return { done: true };
+      if (parser.pos >= parser.text.length) return /** @type {const} */ ({ done: true });
       const index = parser.pos;
       const ch = readChar(parser); if (ch === null) return null;
       if (parser.phase === 'leading') {
@@ -240,13 +267,15 @@ export function collect(options = {}) {
       }
     }
   };
+  /** @param {ScanElement} options @returns {ActiveElement} */
   const newElement = ({ element: el, doc }) => {
     const picture = el.parentElement?.tagName === 'PICTURE' ? el.parentElement : null;
-    const image = el.tagName === 'IMG' ? el : picture?.querySelector?.('img');
+    const image = el.tagName === 'IMG' ? /** @type {HTMLImageElement} */ (el) : picture?.querySelector?.('img');
     const base = el.baseURI || doc.baseURI || '';
     return { el, doc, picture, image, base: typeof base === 'string' ? base : '',
       current: null, stage: 'current', index: 0, parser: null, normalization: null };
   };
+  /** @param {ActiveElement} active @param {string} source @param {string} attribute @param {string} url */
   const metaFor = (active, source, attribute, url, descriptor = '') => {
     const { el, image, picture } = active;
     const isCurrent = !!active.current && url === active.current;
@@ -266,10 +295,17 @@ export function collect(options = {}) {
   const BACKGROUNDS = ['data-bg', 'data-bg-src', 'data-background', 'data-background-image', 'data-lazy-bg'];
   const IMAGE_PATH = /\.(?:jpe?g|png|gif|webp|avif|bmp|svg|ico)(?:[?#]|$)/i;
   // A lazy loader's stand-in is only skipped when a real source is declared.
+  /** @param {Element} el @param {string|null} raw */
   const placeholder = (el, raw) => typeof raw === 'string'
     && (raw.startsWith('data:') ? raw.length <= 2048
       : /(?:^|\/)(?:blank|placeholder|spacer|loading|lazy|transparent|pixel|1x1)(?:[-_.][\w.-]{0,32})?\.(?:gif|png|svg|jpe?g|webp)(?:\?|$)/i.test(raw.slice(0, 2048)))
     && [...LAZY, ...LAZY_SETS].some(name => { const value = attr(el, name); return value && value !== raw; });
+  /**
+   * @param {ActiveElement} active
+   * @param {string|null|undefined} raw
+   * @param {string} source
+   * @param {string} attribute
+   */
   const prepareRaw = (active, raw, source, attribute, descriptor = '', counted = false) => {
     if (typeof raw !== 'string' || !raw) return true;
     if (!counted && !charge('attempts')) return false;
@@ -279,15 +315,23 @@ export function collect(options = {}) {
     active.normalization = { raw, source, attribute, descriptor, remaining: raw.length + active.base.length };
     return true;
   };
+  /**
+   * @param {ActiveElement} active
+   * @param {string|null|undefined} text
+   * @param {string} type
+   * @param {string} attribute
+   */
   const prepareParser = (active, text, type, attribute) => {
     if (typeof text !== 'string' || !text) return true;
     if (text.length > limits.attributeChars) {
       if (!charge('attempts')) return false;
       notices.add('長すぎる画像属性を除外しました。'); return true;
     }
-    active.parser = { text, type, attribute, pos: 0, phase: type === 'srcset' ? 'skip' : 'search', match: 0 };
+    active.parser = {start:0,end:0,quote:'',depth:0,escape:false,invalid:false,trailingCommas:0,
+      descriptorStart:0,descriptorFirst:null,descriptorEnd:0,text, type, attribute, pos: 0, phase: type === 'srcset' ? 'skip' : 'search', match: 0 };
     return true;
   };
+  /** @param {ActiveElement} active */
   const advanceElement = active => {
     while (timeAvailable()) {
       if (active.normalization) {
@@ -316,7 +360,7 @@ export function collect(options = {}) {
       }
       if (active.stage === 'current') {
         const current = active.image?.currentSrc;
-        if (!(current && placeholder(active.image, current)) && !prepareRaw(active, current, 'img', 'currentSrc')) return null;
+        if (!(current && active.image && placeholder(active.image, current)) && !prepareRaw(active, current, 'img', 'currentSrc')) return null;
         active.stage = 'direct';
       } else if (active.stage === 'direct') {
         const tag = String(active.el.tagName).toUpperCase();
@@ -353,7 +397,7 @@ export function collect(options = {}) {
         const tag = String(active.el.tagName).toUpperCase();
         if (tag !== 'SCRIPT' && tag !== 'STYLE' && tag !== 'META' && tag !== 'LINK' && tag !== 'TITLE' && tag !== 'HEAD' && tag !== 'NOSCRIPT' && tag !== 'TEMPLATE' && tag !== 'BR' && tag !== 'WBR') {
           let background = '';
-          try { background = active.doc.defaultView.getComputedStyle(active.el).backgroundImage || ''; } catch { /* inaccessible or detached element */ }
+          try { background = active.doc.defaultView?.getComputedStyle(active.el).backgroundImage || ''; } catch { /* inaccessible or detached element */ }
           if (background && background !== 'none' && !prepareParser(active, background, 'background', 'background-image')) return null;
         }
         active.stage = 'roots';
@@ -361,18 +405,20 @@ export function collect(options = {}) {
         if (active.el.shadowRoot) pushRoot(active.el.shadowRoot, active.doc);
         if (active.el.tagName === 'IFRAME' || active.el.tagName === 'FRAME') {
           try {
-            const child = active.el.contentDocument;
+            const child = /** @type {HTMLIFrameElement} */ (active.el).contentDocument;
             if (child) pushDocument(child);
             else notices.add('別ドメインの埋め込み内は取得できません。');
           } catch { notices.add('別ドメインの埋め込み内は取得できません。'); }
         }
-        return { done: true };
+        return /** @type {const} */ ({ done: true });
       }
     }
     return null;
   };
   const seenJson = state.seenJson ||= new Map();
+  /** @param {string} url @param {string} json */
   const itemMemorySize = (url, json) => (json.length + url.length) * 2;
+  /** @param {string} url @param {Candidate} item @param {string} [json] */
   const remember = (url, item, json) => {
     const serialized = json ?? JSON.stringify(item);
     if (state.seen.has(url)) {
@@ -383,16 +429,19 @@ export function collect(options = {}) {
     state.seen.set(url, item); seenJson.set(url, serialized); state.seenBytes += itemMemorySize(url, serialized);
     while (state.seen.size > SEEN_LIMIT || state.seenBytes > SEEN_BYTES) {
       const key = state.seen.keys().next().value;
+      if (key === undefined) break;
       const evictJson = seenJson.get(key) ?? JSON.stringify(state.seen.get(key));
       state.seenBytes -= itemMemorySize(key, evictJson);
       state.seen.delete(key); seenJson.delete(key);
     }
   };
+  /** @param {Occurrence} a @param {Occurrence} b */
   const sameOccurrence = (a, b) => a.groupId === b.groupId && a.source === b.source && a.attribute === b.attribute
     && a.descriptor === b.descriptor && a.media === b.media && a.type === b.type;
+  /** @param {Candidate|undefined} old @param {string} url @param {Occurrence} meta @returns {Candidate} */
   const merge = (old, url, meta) => {
     if (!old) return { url, ...meta, occurrences: [meta] };
-    const occurrences = old.occurrences.slice();
+    const occurrences = old.occurrences?.slice() ?? [];
     const index = occurrences.findIndex(value => sameOccurrence(value, meta));
     if (index >= 0) occurrences[index] = meta;
     else if (occurrences.length < 64) occurrences.push(meta);
@@ -403,10 +452,13 @@ export function collect(options = {}) {
       width: Math.max(old.width || 0, meta.width || 0), height: Math.max(old.height || 0, meta.height || 0),
       dimensionSource: old.dimensionSource === 'source' || meta.dimensionSource === 'source' ? 'source' : 'unknown', occurrences };
   };
-  const items = new Map(), itemJson = new Map();
+  /** @type {Map<string,Candidate>} */
+  const items = new Map();
+  /** @type {Map<string,string>} */
+  const itemJson = new Map();
   const requestedBytes = Number(options.maxSerializedBytes);
   const maxBytes = Number.isFinite(requestedBytes) && requestedBytes > 0 ? Math.min(1572864, Math.max(1024, requestedBytes)) : 1572864;
-  let visited = 0, serializedBytes = 1024 + state.sourceURL.length * 2, capacityLimited = false;
+  let visited = 0, serializedBytes = 1024 + (state.sourceURL || "").length * 2, capacityLimited = false;
   while (timeAvailable()) {
     if (!state.active && !state.pending) {
       if (state.work.nodes >= limits.scanNodes) { scanLimited = true; break; }
@@ -420,7 +472,7 @@ export function collect(options = {}) {
       visited++; work.nodes++; state.work.nodes++;
       state.active = newElement(next);
     }
-    const candidate = state.pending || advanceElement(state.active);
+    const candidate = state.pending || (state.active && advanceElement(state.active));
     state.pending = null;
     if (!candidate) break;
     if (candidate.done) { state.active = null; continue; }
@@ -441,7 +493,7 @@ export function collect(options = {}) {
       notices.add('500候補を取得しました。続きの取得で残りを確認できます。');
       break;
     }
-    const byteDelta = nextJson.length * 2 - (prevInItems ? itemJson.get(url).length * 2 : 0);
+    const byteDelta = nextJson.length * 2 - (prevInItems ? (itemJson.get(url)?.length ?? 0) * 2 : 0);
     if (serializedBytes + byteDelta > maxBytes) {
       state.pending = candidate;
       capacityLimited = true;
@@ -455,22 +507,24 @@ export function collect(options = {}) {
   if (scanLimited) notices.add('このスキャン全体の処理量の上限で取得を終了しました。取得済み候補は残っています。');
   else if (workLimited) notices.add('処理量の上限で区切りました。続きの取得で残りを確認できます。');
   const hasMore = !scanLimited && !!(state.active || state.pending || state.nextElement || state.walkers.length);
+  /** @type {ScanPage} */
   const result = { items: [...items.values()], notices: [...notices], cursor: null, retryCursor: requestCursor, hasMore, scanId: state.scanId, sourceURL: state.sourceURL,
     work: { ...work, scanChars: state.work.chars, scanAttempts: state.work.attempts, scanNodes: state.work.nodes },
     ...(capacityLimited ? { capacityLimited: true } : {}), ...(workLimited && !scanLimited ? { workLimited: true } : {}), ...(scanLimited ? { scanLimited: true } : {}) };
   if (hasMore) {
     state.cursor = `${state.scanId}:${token()}`;
     state.expiresAt = Date.now() + TTL;
-    clearTimeout(state.timer);
+    clearTimeout(state.timer ?? undefined);
     state.timer = setTimeout(() => { cleanup(state); if (registry.controller === state) registry.controller = null; }, TTL);
-    state.timer?.unref?.();
+    unref(state.timer);
     result.cursor = state.cursor;
   } else { cleanup(state); registry.controller = null; }
   clearReplay();
+  /** @type {Replay} */
   const replay = { requestCursor, nextCursor: result.cursor, scanId: state.scanId, capacityEmpty: capacityLimited && !items.size,
     json: JSON.stringify(result), expiresAt: Date.now() + TTL, timer: null };
   replay.timer = setTimeout(() => { if (registry.replay === replay) registry.replay = null; }, TTL);
-  replay.timer?.unref?.();
+  unref(replay.timer);
   registry.replay = replay;
   return result;
 }

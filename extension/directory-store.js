@@ -2,6 +2,7 @@ const DATABASE = 'imagecrate-directories';
 const STORE = 'handles';
 const REMEMBER_POLICY = 'remember-destination';
 class DestinationPolicyError extends Error {}
+/** @type {Promise<IDBDatabase>|null|undefined} */
 let opening;
 
 function database() {
@@ -30,12 +31,13 @@ function database() {
   return opening;
 }
 
+/** @param {IDBTransactionMode} mode */
 async function openTransaction(mode) {
   const db = await database();
   try {
     return db.transaction(STORE, mode);
   } catch (error) {
-    if (error?.name === 'InvalidStateError') {
+    if (error && typeof error === 'object' && 'name' in error && error.name === 'InvalidStateError') {
       opening = null;
       return (await database()).transaction(STORE, mode);
     }
@@ -43,6 +45,13 @@ async function openTransaction(mode) {
   }
 }
 
+/**
+ * @template Generic
+ * @param {string} key
+ * @param {IDBTransactionMode} mode
+ * @param {(store:IDBObjectStore)=>IDBRequest<Generic>} operation
+ * @returns {Promise<Generic|null>}
+ */
 async function access(key, mode, operation) {
   if (typeof key !== 'string' || !key) throw new Error('保存先の設定キーが不正です。');
   let transaction;
@@ -52,6 +61,7 @@ async function access(key, mode, operation) {
       : '保存先の設定を記録できませんでした。もう一度お試しください。');
   }
   return new Promise((resolve, reject) => {
+    /** @type {Generic|undefined} */
     let value;
     const fail = () => reject(new Error(mode === 'readonly'
       ? '保存先の設定を読み込めませんでした。もう一度フォルダを選んでください。'
@@ -66,10 +76,14 @@ async function access(key, mode, operation) {
   });
 }
 
+/** @param {string} key @returns {Promise<FileSystemDirectoryHandle|null>} */
 export const getDirectory = key => access(key, 'readonly', store => store.get(key));
+/** @param {string} key @param {FileSystemDirectoryHandle} handle */
 export const putDirectory = (key, handle) => access(key, 'readwrite', store => store.put(handle, key));
+/** @param {string} key */
 export const deleteDirectory = key => access(key, 'readwrite', store => store.delete(key));
 
+/** @param {{remember:boolean,revision:number}|null} stored */
 function rememberPolicy(stored) {
   // Absence is the pre-policy behavior. A malformed existing policy must not
   // silently turn a deliberate OFF setting back on.
@@ -94,6 +108,10 @@ export async function getLastDestination() {
   return handle ? {handle, destination:'directory'} : null;
 }
 
+/**
+ * @param {{handle?:FileSystemDirectoryHandle|null,destination:string}} settings
+ * @param {{remember?:boolean,expectedRevision?:number}} [policyChange]
+ */
 export async function putLastDestination(settings, policyChange = {}) {
   const {handle = null, destination} = settings ?? {};
   if (!['directory','downloads','zip'].includes(destination) || (destination === 'directory' && !handle)) {
@@ -101,7 +119,7 @@ export async function putLastDestination(settings, policyChange = {}) {
   }
   if (policyChange == null) throw new Error('次回用の保存先設定が正しくありません。設定を開き直してください。');
   const explicit = Object.hasOwn(policyChange,'remember');
-  if (explicit && (typeof policyChange.remember !== 'boolean' || !Number.isSafeInteger(policyChange.expectedRevision) || policyChange.expectedRevision < 0)) {
+  if (explicit && (typeof policyChange.remember !== 'boolean' || !Number.isSafeInteger(policyChange.expectedRevision) || (policyChange.expectedRevision ?? -1) < 0)) {
     throw new Error('次回用の保存先設定が正しくありません。設定を開き直してください。');
   }
   let transaction;
@@ -112,7 +130,10 @@ export async function putLastDestination(settings, policyChange = {}) {
   // Read the current policy inside the same transaction as both memo entries;
   // a format-only apply from an old tab can therefore never resurrect OFF.
   return new Promise((resolve,reject) => {
-    let result, failure;
+    /** @type {{remember:boolean,revision:number}} */
+    let result;
+    /** @type {unknown} */
+    let failure;
     const fail = () => reject(failure || new Error('次回用の保存先設定を記録できませんでした。もう一度お試しください。'));
     try {
       const store = transaction.objectStore(STORE);
@@ -126,7 +147,7 @@ export async function putLastDestination(settings, policyChange = {}) {
             throw new DestinationPolicyError('次回用の保存先設定が別の作業で変更されました。最新の状態を確認して、もう一度適用してください。');
           }
           if (explicit && current.revision === Number.MAX_SAFE_INTEGER) throw new DestinationPolicyError('次回用の保存先設定を更新できません。設定を確認してください。');
-          result = explicit ? {remember:policyChange.remember,revision:current.revision+1} : current;
+          result = explicit ? {remember:policyChange.remember === true,revision:current.revision+1} : current;
           if (explicit) store.put(result,REMEMBER_POLICY);
           if (result.remember) {
             if (handle) store.put(handle,'last'); else store.delete('last');
@@ -140,6 +161,7 @@ export async function putLastDestination(settings, policyChange = {}) {
   });
 }
 
+/** @param {Iterable<string>} validKeys */
 export async function pruneDirectories(validKeys) {
   const keep = new Set(validKeys);
   let transaction;
@@ -159,7 +181,7 @@ export async function pruneDirectories(validKeys) {
         }
         cursor.continue();
       };
-      transaction.oncomplete = () => resolve();
+      transaction.oncomplete = () => resolve(undefined);
       transaction.onerror = fail;
       transaction.onabort = fail;
     } catch { fail(); }

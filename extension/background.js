@@ -1,13 +1,19 @@
+/// <reference types="chrome" />
 import {t} from './i18n.js';
 import { collect } from './collector.js';
 import { createPreviewStartup } from './preview-startup.js';
-import { allowedURL, mediaType, mergeItems, downloadName, summarizeJobs, publicError, saveSettings, requiresWorkspace, isDetectedImageFormat } from './utils.js';
+import { allowedURL, mergeItems, downloadName, summarizeJobs, publicError, saveSettings, requiresWorkspace, isDetectedImageFormat } from './utils.js';
 import { pruneDirectories } from './directory-store.js';
 import { extensionForMime } from './image-format.js';
-import { sessionDefaults, minimizeSessionPrivacy, needsSessionPrivacyMigration, actualFilenameBasename, selectableItems, applyUIPatch, applyJobCompletions, assertSessionBudget, serializedBytes, CANDIDATE_BYTE_LIMIT, SESSION_BYTE_LIMIT } from './session-state.js';
+import { defaultUI, sessionDefaults, minimizeSessionPrivacy, needsSessionPrivacyMigration, actualFilenameBasename, selectableItems, applyUIPatch, applyJobCompletions, assertSessionBudget, serializedBytes, CANDIDATE_BYTE_LIMIT, SESSION_BYTE_LIMIT } from './session-state.js';
 import {MEDIA_LIMITS, MEDIA_POLICY_VERSION} from './media-limits.js';
 import {createTransferBudget, reserveTransferAttempt, settleTransferAttempt, transferBudgetRemaining, transferOutputBudgetRemaining} from './transfer-budget.js';
 import {createImageResourceCoordinator} from './image-decoder.js';
+// Node test timers can be detached. Browser timers are numeric.
+/** @param {unknown} timer */
+const unref = timer => {
+  if (timer && typeof timer === 'object' && 'unref' in timer && typeof timer.unref === 'function') timer.unref();
+};
 const KIND = 'images';
 const PREFIX = 'workspace:';
 const SUBMISSION_TIMEOUT = 30000;
@@ -27,12 +33,22 @@ const scanFlights = new Map();
 const SOURCE_FLIGHTS_KEY = 'imagecrate.sourceFlights.v1';
 let operations = Promise.resolve();
 const resourceCleanups=new Map();
-const validDownloadId=value=>Number.isSafeInteger(value)&&value>=0;
+/** @param {unknown} value @returns {value is number} */
+const validDownloadId=value=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0;
+/** @param {Job} job @returns {job is Job & {downloadId:number}} */
 const hasDownloadId=job=>validDownloadId(job?.downloadId);
+/** @param {Session} state */
 const hasImageCleanup=state=>Boolean(state.retiredImageOwners?.length||state.jobs.some(job=>job.resourceLease));
+/** @param {Session} state */
 const recoverableImageCleanup=state=>Boolean(state.retiredImageOwners?.some(item=>!item.blocked)||state.jobs.some(job=>job.resourceLease));
+/** @param {Session} state */
 function scheduleImageCleanup(state) {
   const coordinator=createImageResourceCoordinator();
+  /**
+   * @param {string} key
+   * @param {()=>Promise<boolean|void>} release
+   * @param {(session:Session)=>boolean} commit
+   */
   const schedule=(key,release,commit)=>{
     if(resourceCleanups.has(key))return;
     const pending=Promise.resolve().then(release).then(released=>released===false?undefined:serial(async()=>{
@@ -48,13 +64,13 @@ function scheduleImageCleanup(state) {
     schedule(`lease:${id}`,async()=>{
       if(retired){
         await coordinator.releaseLease(id,owner);
-        const resources=(await chrome.storage.session.get('imagecrate.imageResources.v1'))['imagecrate.imageResources.v1']||{};
+        const resources=await resourceSnapshot();
         return !resources[id];
       }
       // A live/frozen page may still own its URL/Blob after Chrome finishes.
       // It releases the lease itself after revoking the URL. Only drop our
       // handoff record once that release is already durably visible.
-      const resources=(await chrome.storage.session.get('imagecrate.imageResources.v1'))['imagecrate.imageResources.v1']||{};
+      const resources=await resourceSnapshot();
       return !resources[id];
     },current=>{
       const owned=current.jobs.find(item=>item.id===job.id);
@@ -72,9 +88,11 @@ function scheduleImageCleanup(state) {
     });
   }
 }
+/** @param {Session} state @param {unknown} instance */
 function retireImageOwner(state,instance) {
   if(typeof instance!=='string'||!instance||instance.length>100)return;
   const prefix=`${state.id}:${instance}:`,records=state.retiredImageOwners||[];
+  /** @param {RetiredOwner} record */
   const add=record=>{if(!records.some(item=>item.owner===record.owner))records.push(record);};
   if(records.length>62)throw new Error('未確定の画像処理が多すぎます。保存結果を確認してブラウザを再起動してください。');
   add({owner:prefix+'preview'});
@@ -85,30 +103,40 @@ function retireImageOwner(state,instance) {
 // One mutation queue protects storage read/modify/write across concurrent events.
 // Rewrite old stored paths before recovery starts, not just the values returned
 // to the UI. Failure keeps the gate closed and is retried by the next task.
+// The storage area also contains unrelated ledgers. Only expose workspace keys here.
+/** @param {string} [id] @returns {Promise<Record<string,SessionInput>>} */
+async function storedWorkspaces(id) {
+  const values = await chrome.storage.session.get(id === undefined ? null : PREFIX + id);
+  return Object.fromEntries(Object.entries(values).filter(([key,value]) =>
+    key.startsWith(PREFIX) && value != null).map(([key,value]) => [key, /** @type {SessionInput} */ (value)]));
+}
 let privacyMigrationComplete=false;
 async function migrateSessionPrivacy() {
-  const stored=await chrome.storage.session.get(null);
+  const stored=await storedWorkspaces();
   for (const [key,state] of Object.entries(stored)) {
     if (!key.startsWith(PREFIX) || state == null || !needsSessionPrivacyMigration(state)) continue;
     const next=minimizeSessionPrivacy(state);
-    next.revision=(Number.isSafeInteger(state.revision)?state.revision:0)+1;
+    next.revision=(Number.isSafeInteger(state.revision)?state.revision ?? 0:0)+1;
     await chrome.storage.session.set({[key]:next});
   }
 }
+/** @template Generic @param {()=>Generic} task */
 const serial = task => {
   const next = operations.then(async()=>{
     if (!privacyMigrationComplete) { await migrateSessionPrivacy();privacyMigrationComplete=true; }
     return task();
   });
-  operations = next.catch(() => {});return next;
+  operations = next.then(() => {}, () => {});return next;
 };
 // History only drives the per-image status. A data: URL is the image itself, so
 // keep it only while that image is still a candidate (which is already bounded).
+/** @param {Session} state @param {Job[]} jobs */
 function historyEntries(state,jobs) {
   const listed=new Set(selectableItems(state).map(item=>item.url));
   return jobs.filter(job=>!job.url?.startsWith('data:')||listed.has(job.url)).slice(-500)
     .map(({submission,downloadBinding,transfer,resourceLease,...entry})=>entry);
 }
+/** @param {Session} state @param {object} [extra] */
 const save = async (state, extra = {}) => {
   const candidate=sessionDefaults(state);
   applyJobCompletions(candidate);
@@ -122,7 +150,7 @@ const save = async (state, extra = {}) => {
   await assertSessionBudget(candidate,sessions);
   try { await chrome.storage.session.set({[PREFIX + candidate.id]:candidate,...extra}); }
   catch (error) {
-    if (/quota|QUOTA_BYTES|storage.*limit/i.test(String(error?.message || error))) throw new Error('作業情報の容量上限に達しました。選択を減らすか、使い終わった作業タブを閉じてからもう一度操作してください。');
+    if (/quota|QUOTA_BYTES|storage.*limit/i.test(String(error instanceof Error ? error.message : error))) throw new Error('作業情報の容量上限に達しました。選択を減らすか、使い終わった作業タブを閉じてからもう一度操作してください。');
     throw error;
   }
   const jobs=state.jobs;
@@ -136,10 +164,13 @@ const save = async (state, extra = {}) => {
   await syncRecoveryAlarm(sessions.filter(other=>other.id !== candidate.id).concat(candidate)).catch(()=>{});
   scheduleImageCleanup(state);
 };
-const load = async id => { const state=(await chrome.storage.session.get(PREFIX + id))[PREFIX + id]; return state ? normalizeManagedChromeOwnership(sessionDefaults(state)) : undefined; };
-const all = async () => Object.entries(await chrome.storage.session.get(null)).filter(([k,v]) => k.startsWith(PREFIX) && v != null).map(([,v])=>normalizeManagedChromeOwnership(sessionDefaults(v)));
+/** @param {string} id */
+const load = async id => { const state=(await storedWorkspaces(id))[PREFIX + id]; return state ? normalizeManagedChromeOwnership(sessionDefaults(state)) : undefined; };
+const all = async () => Object.entries(await storedWorkspaces()).filter(([k,v]) => k.startsWith(PREFIX) && v != null).map(([,v])=>normalizeManagedChromeOwnership(sessionDefaults(v)));
+/** @param {Session} state */
 const hasPendingSubmission = state => state.jobs.some(job=>['queued','in_progress'].includes(job.status)
   && (job.submission && !hasDownloadId(job) || job.cancelRequested || !managed(state)&&hasDownloadId(job)));
+/** @param {Session[]} [sessions] */
 async function syncRecoveryAlarm(sessions) {
   if (!chrome.alarms?.create) return;
   const pending=(sessions || await all()).some(state=>hasPendingSubmission(state)||recoverableImageCleanup(state));
@@ -149,9 +180,13 @@ async function syncRecoveryAlarm(sessions) {
     if (!current) await chrome.alarms.create(RECOVERY_ALARM,{delayInMinutes:1,periodInMinutes:1});
   } else await chrome.alarms.clear(RECOVERY_ALARM);
 }
+/** @param {Session} state */
 const active = state => summarizeJobs(state.jobs).active > 0;
-const managed = state => requiresWorkspace(state.batch || {});
-async function liveTab(id) { try { return await chrome.tabs.get(id); } catch { return null; } }
+/** @param {Session} state @returns {state is Session & {batch:Batch & {destination:string}}} */
+const managed = state => !!state.batch && requiresWorkspace(state.batch);
+/** @param {number|undefined} id */
+async function liveTab(id) { if(id === undefined)return null; try { return await chrome.tabs.get(id); } catch { return null; } }
+/** @param {Session} state @param {{instance:string,url:string}} message */
 async function sourcePreviewAccess(state,message) {
   // activeTab's temporary host access is separate from permissions.contains().
   // Only the current workspace may use it for an exact collected candidate on
@@ -160,13 +195,14 @@ async function sourcePreviewAccess(state,message) {
   if (typeof message.url !== 'string' || message.url.length > 131072 || !state.scanned || state.scan?.invalidated
     || !selectableItems(state).some(item=>item.url === message.url)) return false;
   let image,source;
-  try { image=new URL(message.url);source=new URL(state.url); } catch { return false; }
+  try { image=new URL(message.url);source=new URL(state.url ?? ''); } catch { return false; }
   if (!['http:','https:'].includes(image.protocol) || image.username || image.password
     || !['http:','https:'].includes(source.protocol) || source.username || source.password
     || image.origin !== source.origin) return false;
   const tab=await liveTab(state.tabId);
   return Boolean(tab && tab.status !== 'loading' && tab.url === state.url);
 }
+/** @param {Session} state @param {chrome.tabs.Tab|null} tab */
 async function ownsWorkspaceTab(state, tab) {
   if (!tab) return false;
   const expected=chrome.runtime.getURL(`workspace.html?id=${state.id}`);
@@ -174,14 +210,17 @@ async function ownsWorkspaceTab(state, tab) {
   if (visibleURL) return visibleURL === expected;
   // Chrome 116 can omit even our own tab URL without the broad tabs permission.
   // Extension-owned document contexts prove the exact owner without that grant.
-  if (!chrome.runtime.getContexts) return false;
+  if (state.workspaceTabId === undefined || !chrome.runtime.getContexts) return false;
   try {
     const contexts=await chrome.runtime.getContexts({contextTypes:['TAB'],tabIds:[state.workspaceTabId],documentUrls:[expected]});
     return contexts.some(context=>context.tabId === state.workspaceTabId && context.frameId === 0 && context.documentUrl === expected);
   } catch { return false; }
 }
 
+/** @param {chrome.tabs.Tab} tab */
 export async function openWorkspace(tab) {
+  const tabId=tab.id;
+  if (tabId === undefined) return;
   return serial(async () => {
     const existing = await all();
     for (const state of existing) {
@@ -194,7 +233,7 @@ export async function openWorkspace(tab) {
     }
     if ((await all()).filter(state=>!state.closed||active(state)).length >= 4) throw new Error('作業タブは4つまでです。使い終わった作業タブを閉じてください。');
     const id = crypto.randomUUID();
-    const state = {id, tabId:tab.id, url:tab.url || '', title:(tab.title || t('ページ')).slice(0,160), items:[], jobs:[], notices:[], scanned:false};
+    const state = sessionDefaults({id, tabId, url:tab.url || '', title:(tab.title || t('ページ')).slice(0,160), items:[], jobs:[], notices:[], scanned:false});
     // Open inactive first so messages cannot arrive before the session is persisted.
     const manager = await chrome.tabs.create({url:chrome.runtime.getURL(`workspace.html?id=${id}`), active:false});
     state.workspaceTabId = manager.id;
@@ -209,11 +248,20 @@ const previewStartup=createPreviewStartup({onOpen:tab=>openWorkspace(tab).then((
 }});
 chrome.action.onClicked.addListener(tab=>previewStartup.open(tab));
 
+async function resourceSnapshot() {
+  const key = 'imagecrate.imageResources.v1';
+  /** @type {Pick<SessionStorageData,'imagecrate.imageResources.v1'>} */
+  const data = await chrome.storage.session.get(key);
+  return data[key] ?? {};
+}
 async function sourceFlights() {
-  const flights=(await chrome.storage.session.get(SOURCE_FLIGHTS_KEY))[SOURCE_FLIGHTS_KEY] || {};
+  /** @type {Pick<SessionStorageData,'imagecrate.sourceFlights.v1'>} */
+  const data = await chrome.storage.session.get(SOURCE_FLIGHTS_KEY);
+  const flights=data[SOURCE_FLIGHTS_KEY] || {};
   for(const id of Object.keys(flights)) if(flights[id]==null)delete flights[id];
   return flights;
 }
+/** @param {Pick<ScanRequest,"sessionId"|"id">} request */
 async function releaseSourceFlight(request) {
   const flights=await sourceFlights();delete flights[request.id];
   const state=await load(request.sessionId);
@@ -221,6 +269,7 @@ async function releaseSourceFlight(request) {
     delete state.scanRequest;await save(state,{[SOURCE_FLIGHTS_KEY]:flights});
   } else await chrome.storage.session.set({[SOURCE_FLIGHTS_KEY]:flights});
 }
+/** @param {Session} state */
 function disposeScan(state) {
   const cursor=state.scan?.pendingCursor || state.scan?.cursor || state.scan?.retryCursor;
   if (!cursor) return;
@@ -239,11 +288,12 @@ function disposeScan(state) {
       .finally(()=>serial(()=>releaseSourceFlight(request))).catch(()=>{});
   }).catch(()=>{});
 }
+/** @param {Session} state */
 async function beginScan(state, continuation = false) {
   if (active(state)) throw new Error('保存処理が終わってから再スキャンしてください。');
   const tab = await liveTab(state.tabId);
   if (!tab || tab.url !== state.url) { disposeScan(state); throw new Error('元ページが閉じられたか移動しました。そのページで拡張アイコンを押し直してください。'); }
-  if (!/^https?:\/\//.test(tab.url)) throw new Error('通常のHTTP/HTTPSページで拡張アイコンを押してください。Chromeの設定・ストア等は取得できません。');
+  if (!/^https?:\/\//.test(tab.url ?? '')) throw new Error('通常のHTTP/HTTPSページで拡張アイコンを押してください。Chromeの設定・ストア等は取得できません。');
   if (tab.status==='loading') throw new Error('元ページを読み込み中です。読み込みが終わってから取得してください。');
   const sourceEpoch=state.sourceEpoch || 0;
   const key=`${state.tabId}:${sourceEpoch}`;
@@ -259,7 +309,7 @@ async function beginScan(state, continuation = false) {
   const allBytes=serializedBytes(Object.fromEntries(sessions.map(other=>[PREFIX+other.id,other])));
   const maxSerializedBytes=Math.min(1572864,CANDIDATE_BYTE_LIMIT-otherCandidates,SESSION_BYTE_LIMIT-allBytes+serializedBytes(state.items)-65536);
   if (maxSerializedBytes < 65536) throw new Error('次の候補を取得する容量が足りません。使い終わった作業タブを閉じてからもう一度取得してください。');
-  const options={maxSerializedBytes,...(pending ? {cursor:pending} : continuation ? {cursor:state.scan.cursor} : {})};
+  const options={maxSerializedBytes,...(pending ? {cursor:pending} : continuation ? {cursor:state.scan?.cursor} : {})};
   const request={id:crypto.randomUUID(),sessionId:state.id,workerInstance,sourceEpoch,url:state.url,tabId:state.tabId,workspaceTabId:state.workspaceTabId,
     documentId:state.sourceDocumentId || null,expectedCursor:options.cursor || null,continuation,deadline:Date.now()+SCAN_TIMEOUT};
   state.scanRequest=request;
@@ -269,6 +319,11 @@ async function beginScan(state, continuation = false) {
   scanFlights.set(key,flight);
   return {request,options,flight};
 }
+/**
+ * @param {string} sessionId
+ * @param {ScanRequest} request
+ * @param {chrome.scripting.InjectionResult<ScanPage>[]} results
+ */
 async function finishScan(sessionId, request, results) {
   const state=await load(sessionId);
   if (!state || state.closed || state.scanRequest?.id !== request.id || state.sourceEpoch !== undefined && state.sourceEpoch !== request.sourceEpoch) throw new Error('取得元が変わったため、古い取得結果を破棄しました。元ページからやり直してください。');
@@ -291,7 +346,7 @@ async function finishScan(sessionId, request, results) {
     await save(state);
     throw new Error('ページ内容が変更されたか、続きの取得期限が切れました。先頭から再スキャンしてください。選択した画像は保持しています。');
   }
-  const incoming = result.items.map(item => ({...item, type:KIND === 'videos' ? mediaType(item.url,item.mime) : item.type || 'image'}));
+  const incoming = result.items.map(item => ({...item, type:item.type || 'image'}));
   const before = new Set(selectableItems(state).map(item=>item.url));
   const records = new Map(selectableItems(state).map(item=>[item.url,item]));
   // A work slice can consume only rejected/duplicate tokens. It has made
@@ -311,7 +366,7 @@ async function finishScan(sessionId, request, results) {
   } else if (!((result.workLimited || result.scanLimited) && !incoming.length)) state.items = incoming.slice(0,500);
   for (const item of incoming) records.set(item.url,item);
   const currentItemUrls = new Set(state.items.map(item=>item.url));
-  state.selectedItems = state.selectedURLs.filter(url=>!currentItemUrls.has(url)).map(url=>records.get(url)).filter(Boolean);
+  state.selectedItems = state.selectedURLs.filter(url=>!currentItemUrls.has(url)).flatMap(url=>records.get(url) ?? []);
   state.notices = result.notices || [];
   state.scan = {cursor:result.cursor || null,retryCursor:result.retryCursor || null,hasMore:Boolean(result.hasMore),scanId:result.scanId || null,
     workLimited:Boolean(result.workLimited),scanLimited:Boolean(result.scanLimited),
@@ -322,6 +377,7 @@ async function finishScan(sessionId, request, results) {
     // The source retains this serialized page until the next page is accepted.
     if (result.retryCursor) {
       const previous=await load(state.id);
+      if(!previous)throw error;
       delete previous.scanRequest;
       previous.scan={...(previous.scan || {}),pendingCursor:result.retryCursor,pendingContinuation:request.continuation};
       try { await save(previous); } catch {}
@@ -330,6 +386,10 @@ async function finishScan(sessionId, request, results) {
   }
   return state;
 }
+/**
+ * @param {{sessionId:string,continuation?:boolean}} message
+ * @param {chrome.runtime.MessageSender} sender
+ */
 async function scanWorkspace(message,sender) {
   const prepared=await serial(async()=>{
     const state=await load(message.sessionId);
@@ -345,7 +405,7 @@ async function scanWorkspace(message,sender) {
     serial(()=>releaseSourceFlight(request)).catch(()=>{});
   }).catch(()=>{});
   try {
-    const results=await Promise.race([execution,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('元ページの取得が5秒以内に応答しませんでした。他の作業は続けられます。元ページを再読み込みしてからやり直してください。')),SCAN_TIMEOUT);timer.unref?.();})]);
+    const results=await Promise.race([execution,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('元ページの取得が5秒以内に応答しませんでした。他の作業は続けられます。元ページを再読み込みしてからやり直してください。')),SCAN_TIMEOUT);unref(timer);})]);
     return await serial(()=>finishScan(message.sessionId,request,results));
   } catch (error) {
     await serial(async()=>{
@@ -360,6 +420,7 @@ async function scanWorkspace(message,sender) {
     throw error;
   } finally {clearTimeout(timer);}
 }
+/** @param {Job} job @param {chrome.downloads.DownloadItem} item */
 function matchesSubmissionPath(job,item) {
   const requested=job.submission?.filename || job.filename;
   if (typeof requested !== 'string' || typeof item.filename !== 'string') return false;
@@ -370,38 +431,45 @@ function matchesSubmissionPath(job,item) {
     const dot=normalized.lastIndexOf('.');
     const stem=dot > normalized.lastIndexOf('/') ? normalized.slice(0,dot) : normalized;
     const suffix=dot > normalized.lastIndexOf('/') ? normalized.slice(dot) : '';
+    /** @param {string} value */
     const escape=value=>value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
     return new RegExp(`(?:^|/)${escape(stem)}(?: \\(\\d+\\))?${escape(suffix)}$`).test(actual);
   });
 }
+/** @param {Job} job @param {chrome.downloads.DownloadItem} item @param {Set<number>} [usedIds] */
 function submissionMatches(job,item,usedIds = new Set()) {
   if(!item)return false;
   const start=job.submission?.startedAt;
   const when=Date.parse(item.startTime);
-  return Number.isFinite(start) && validDownloadId(item.id) && item.byExtensionId === chrome.runtime.id && item.url === job.submission.url
+  return !!job.submission && start !== undefined && Number.isFinite(start) && validDownloadId(item.id) && item.byExtensionId === chrome.runtime.id && item.url === job.submission.url
     && when >= start && when <= start+SUBMISSION_TIMEOUT && !usedIds.has(item.id) && matchesSubmissionPath(job,item);
 }
+/** @param {Session[]} states @param {Session} owner @param {Job} job */
 function usedDownloadIds(states,owner,job) {
   return new Set(states.flatMap(state=>[...(state.jobs || []),...(state.history || [])]
-    .filter(other=>hasDownloadId(other) && !(state.id === owner.id && other.id === job.id)).map(other=>other.downloadId)));
+    .filter(other=>hasDownloadId(other) && !(state.id === owner.id && other.id === job.id)).flatMap(other=>other.downloadId ?? [])));
 }
+/** @param {Job} job @param {string} reason */
 function markUnknown(job,reason) {
   job.status='in_progress';job.outcomeUnknown=true;delete job.chromeOutcomeKnown;
   job.error=reason;
 }
 // Only a user's Stop, or a closed workspace nobody can press it in, gives up on a
 // result Chrome cannot confirm. This never claims that the file is absent.
+/** @param {Job} job */
 function abandonUnknown(job) {
   const token=job.submission?.token??job.downloadBinding?.token;
   if(token&&awaitingAcceptance.has(token))abandonedSubmissions.add(token);
   forgetSubmission(job.id);
   job.status='interrupted';job.chromeOutcomeKnown=true;job.error=ABANDONED_ERROR;
-  for(const key of ['submission','outcomeUnknown','acceptanceConflict','ownershipMismatch','cancelRequested','cancelReason'])delete job[key];
+  for(const key of /** @type {const} */ (['submission','outcomeUnknown','acceptanceConflict','ownershipMismatch','cancelRequested','cancelReason']))delete job[key];
 }
+/** @param {Session} state @param {Job} job @param {string} reason */
 function unverifiable(state,job,reason) {
   if(state.closed)abandonUnknown(job);
   else markUnknown(job,`${reason}「停止」を押すと打ち切れます。`);
 }
+/** @param {Job} job @param {Session} state */
 async function refreshJob(job,state) {
   if (!['queued','in_progress'].includes(job.status)) return;
   if(job.acceptanceConflict) {
@@ -410,6 +478,7 @@ async function refreshJob(job,state) {
   }
   if (!hasDownloadId(job) && job.submission) {
     const startedAt=job.submission.startedAt;
+    /** @type {chrome.downloads.DownloadItem[]|null} */
     let recent=Number.isFinite(startedAt) ? null : [];
     if (!recent) {
       try { recent=await chrome.downloads.search({startedAfter:new Date(startedAt).toISOString()}); } catch {}
@@ -417,7 +486,7 @@ async function refreshJob(job,state) {
     const usedIds=usedDownloadIds(await all(),state,job);
     const matches=(recent || []).filter(item=>submissionMatches(job,item,usedIds));
     if (matches.length === 1) {
-      job.downloadId=matches[0].id;job.downloadBinding=binding(job,job.downloadId,job.submission);
+      job.downloadId=matches[0].id;job.downloadBinding=binding(job,job.downloadId,job.submission,{});
       delete job.submission;delete job.error;
     }
     else if (!Number.isFinite(startedAt) || Date.now()-startedAt >= SUBMISSION_TIMEOUT) {
@@ -437,6 +506,7 @@ async function refreshJob(job,state) {
   const [item]=found;
   if(!item) { unverifiable(state,job,'Chromeのダウンロード履歴に保存結果がありません。'); return; }
   const url=job.downloadBinding?.url||job.url;
+  /** @param {chrome.downloads.DownloadItem} value */
   const owned=value=>value&&(value.id===undefined||value.id===job.downloadId)
     &&(!value.byExtensionId||value.byExtensionId===chrome.runtime.id)
     &&(!url||!value.url||value.url===url);
@@ -446,7 +516,7 @@ async function refreshJob(job,state) {
   }
   delete job.ownershipMismatch;
   applyChromeDownload(job,item,state);
-  if (job.cancelRequested && job.status === 'in_progress') {
+  if (job.cancelRequested && job.status === 'in_progress' && hasDownloadId(job)) {
     try { await chrome.downloads.cancel(job.downloadId); } catch {}
     // Cancellation races completion and can settle asynchronously. Keep the
     // durable intent until Chrome reports the real terminal state.
@@ -454,9 +524,10 @@ async function refreshJob(job,state) {
     if(!current) { markUnknown(job,lookupFailed); return; }
     if(!owned(current[0])) { unverifiable(state,job,'保存結果を確認できません。');return; }
     applyChromeDownload(job,current[0],state);
-    if (job.status === 'interrupted') job.error=job.cancelReason || '停止しました。';
+    if (current[0].state === 'interrupted') job.error=job.cancelReason || '停止しました。';
   }
 }
+/** @param {Job} job @param {chrome.downloads.DownloadItem} item @param {Session} state */
 function applyChromeDownload(job,item,state) {
   job.bytesReceived = item.bytesReceived;
   job.totalBytes = item.totalBytes;
@@ -474,16 +545,25 @@ function applyChromeDownload(job,item,state) {
 }
 // onDeterminingFilename can fire before download() resolves. It must never wait
 // for the mutation queue that is currently awaiting Chrome's filename decision.
+/** @type {Map<string,SubmissionEntry>} */
 const submissions = new Map();
+/** @param {string} id */
 function forgetSubmission(id) {
   const entry=submissions.get(id);
-  if (entry) clearTimeout(entry.timer);
+  if (entry) clearTimeout(entry.timer ?? undefined);
   submissions.delete(id);
 }
 // A data: URL already lives in job.url; storing it twice would double its size.
+/**
+ * @param {Job} job
+ * @param {number} id
+ * @param {Submission} options
+ * @param {Partial<Job['downloadBinding']>} extra
+ */
 function binding(job,id,{url,...submission},extra) {
   return {id,...submission,...(url===job.url?{}:{url}),...extra};
 }
+/** @param {Session} state @param {Job} job @param {string} url */
 async function submitDownload(state,job,url) {
   if (!chrome.downloads?.download) throw new Error('このブラウザ環境ではダウンロードAPIを利用できません。ZIP保存をご利用ください。');
   job.status='in_progress';
@@ -495,27 +575,31 @@ async function submitDownload(state,job,url) {
     delete job.submission;throw error;
   }
   const submission={...job.submission};
+  /** @type {SubmissionEntry} */
   const entry={state,job,url,downloadId:null,apiAcceptedId:null,acceptedEventId:null,timer:null,timedOut:false};
   entry.timer=setTimeout(()=>{if (submissions.get(job.id) === entry) forgetSubmission(job.id);},FILENAME_DECISION_TTL);
-  entry.timer?.unref?.();
+  unref(entry.timer);
   submissions.set(job.id,entry);
+  /** @param {Job} current @param {number} id */
   const bind=(current,id,apiAccepted=true)=>{
     current.downloadId=id;current.downloadBinding=binding(current,id,submission,{apiAccepted});
     delete current.submission;
   };
+  /** @param {Job} current @param {number} apiId @param {number|null|"already-owned"} eventId */
   const conflict=(current,apiId,eventId)=>{
     current.submission={...submission,apiAcceptedId:apiId,eventAcceptedId:eventId};
     current.acceptanceConflict=true;
     markUnknown(current,'保存受付のIDが一致しません。Chromeの履歴を確認してください。自動再送と取消は行いません。「停止」を押すと打ち切れます。');
     forgetSubmission(current.id);
   };
+  /** @param {{id?:number,error?:unknown}} options */
   const late=({id,error})=>serial(async()=>{
     if(abandonedSubmissions.delete(submission.token)) {
       if(validDownloadId(id))await chrome.downloads.cancel(id).catch(()=>{});
       return;
     }
     const current=await load(state.id),owned=current?.jobs.find(item=>item.id===job.id);
-    if(!owned||(owned.submission?.token!==submission.token&&owned.downloadBinding?.token!==submission.token))return;
+    if(!current||!owned||(owned.submission?.token!==submission.token&&owned.downloadBinding?.token!==submission.token))return;
     const accepted=id??entry.acceptedEventId??owned.downloadId;
     if(accepted!==null&&accepted!==undefined) {
       if(hasDownloadId(owned)&&owned.downloadId!==accepted||usedDownloadIds(await all(),current,owned).has(accepted)) {
@@ -549,7 +633,7 @@ async function submitDownload(state,job,url) {
   let timer;
   try {
     const result=await Promise.race([accepting.then(id=>({id})),new Promise(resolve=>{
-      timer=setTimeout(()=>resolve({unknown:true}),ACCEPTANCE_TIMEOUT);timer.unref?.();
+      timer=setTimeout(()=>resolve({unknown:true}),ACCEPTANCE_TIMEOUT);unref(timer);
       acceptanceStops.set(state.id,{tabId:state.workspaceTabId,stop:()=>resolve({unknown:true,stopped:true})});
     })]);
     if(result.unknown||!Number.isSafeInteger(result.id)||result.id<0) {
@@ -579,16 +663,23 @@ async function submitDownload(state,job,url) {
     forgetSubmission(job.id);delete job.submission;throw error;
   } finally {clearTimeout(timer);acceptanceStops.delete(state.id);}
 }
+/** @param {string} filename */
 function safeDownloadPath(filename) {
   return typeof filename === 'string' && filename.length <= 2048 && !/[\\\x00-\x1f<>:"|?*]/.test(filename)
     && filename.split('/').every(part=>part && part !== '.' && part !== '..');
 }
+/** @param {Job} job @param {string} mime */
 function suggestedOriginalName(job, mime) {
   const extension=extensionForMime(mime);
   // A generated safe path stays fixed. Only replace its neutral final suffix.
   if (!extension || !/\.img$/i.test(job.filename || '') || !safeDownloadPath(job.filename)) return '';
   return job.filename.replace(/\.img$/i,`.${extension}`);
 }
+/**
+ * @param {chrome.downloads.DownloadItem} item
+ * @param {DownloadMatch|null|undefined} match
+ * @param {(value?:chrome.downloads.FilenameSuggestion)=>void} suggest
+ */
 function nameDecision(item,match,suggest) {
   if (!match || match.state.batch?.destination === 'directory' || !safeDownloadPath(match.job.filename)) { suggest(); return null; }
   const original=(match.state.batch?.format || 'original') === 'original';
@@ -602,6 +693,11 @@ function nameDecision(item,match,suggest) {
   suggest({filename,conflictAction:'uniquify'});
   return decision;
 }
+/**
+ * @param {DownloadMatch|null|undefined} match
+ * @param {chrome.downloads.DownloadItem} item
+ * @param {ReturnType<typeof nameDecision>} decision
+ */
 function persistNameDecision(match,item,decision) {
   if (!match || !decision) return;
   const sessionId=match.state.id,jobId=match.job.id;
@@ -611,7 +707,7 @@ function persistNameDecision(match,item,decision) {
   serial(async()=>{
     const state=await load(sessionId);
     const job=state?.jobs.find(job=>job.id === jobId);
-    if (!job || job.acceptanceConflict || hasDownloadId(job) && job.downloadId !== item.id) return;
+    if (!state || !job || job.acceptanceConflict || hasDownloadId(job) && job.downloadId !== item.id) return;
     if (!hasDownloadId(job) && ['queued','in_progress'].includes(job.status)) job.downloadId=item.id;
     Object.assign(job,patch);
     delete job.submission;
@@ -621,6 +717,7 @@ function persistNameDecision(match,item,decision) {
 }
 chrome.downloads?.onDeterminingFilename?.addListener((item,suggestCallback)=>{
   let finished=false;
+  /** @param {chrome.downloads.FilenameSuggestion} [value] */
   const suggest=value=>{ if (finished) return; finished=true; if (value) suggestCallback(value); else suggestCallback(); };
   if (item?.byExtensionId !== chrome.runtime.id || !validDownloadId(item.id)) { suggest(); return false; }
   const entries=[...submissions.values()];
@@ -630,7 +727,7 @@ chrome.downloads?.onDeterminingFilename?.addListener((item,suggestCallback)=>{
   // unanswered submission of the same URL instead.
   const when=Date.parse(item.startTime);
   const unanswered=accepted.length ? [] : entries.filter(entry=>entry.downloadId === null && entry.url === item.url
-    && when >= entry.job.submission?.startedAt && when <= entry.job.submission.startedAt+SUBMISSION_TIMEOUT);
+    && entry.job.submission && when >= entry.job.submission.startedAt && when <= entry.job.submission.startedAt+SUBMISSION_TIMEOUT);
   const pending=accepted.length === 1 ? accepted[0] : unanswered.length === 1 ? unanswered[0] : null;
   if (pending) {
     pending.acceptedEventId=item.id;pending.downloadId=item.id;
@@ -658,6 +755,7 @@ chrome.downloads?.onDeterminingFilename?.addListener((item,suggestCallback)=>{
   }).catch(()=>suggest());
   return true;
 });
+/** @param {Session} state */
 async function pump(state,{onlyChanges=false}={}) {
   // A status poll that observed nothing new must not rewrite the whole session.
   const before=onlyChanges ? JSON.stringify(state) : null;
@@ -688,6 +786,7 @@ async function pump(state,{onlyChanges=false}={}) {
   }
   await commit(); return state;
 }
+/** @param {Session} state @param {string} reason */
 async function stopJobs(state, reason) {
   const unfinished=state.jobs.filter(job=>['queued','in_progress'].includes(job.status));
   for (const job of unfinished) { job.cancelRequested=true; job.cancelReason=reason; }
@@ -701,23 +800,26 @@ async function stopJobs(state, reason) {
     } else { job.status='interrupted'; job.error=reason; }
   }
 }
+/** @param {Session} state */
 async function closeWorkspace(state,resourcesGone=false) {
   disposeScan(state);
   if (managed(state)) abandonManagedTransfers(state);
   if(resourcesGone){retireImageOwner(state,state.imageInstance);state.imageContextGone=true;}
   delete state.scanRequest;
-  state.closed=true;state.items=[];state.selectedItems=[];state.selectedURLs=[];state.ui={};state.notices=[];state.history=[];state.scan=null;
+  state.closed=true;state.items=[];state.selectedItems=[];state.selectedURLs=[];state.ui=defaultUI();state.notices=[];state.history=[];state.scan=null;
   delete state.url;delete state.title;
   await save(state);
   if (managed(state)) await stopJobs(state,'作業ページが閉じられ、保存が中断しました。');
   if (active(state)) await pump(state);
   if (!active(state)&&!hasImageCleanup(state)) { await chrome.storage.session.remove(PREFIX + state.id); await syncRecoveryAlarm().catch(()=>{}); }
 }
+/** @param {Session} state @param {ManagedMessage} message @returns {asserts state is Session & {batch:Batch}} */
 function requireOwner(state, message) {
   if (!managed(state) || state.batch.id !== message.batchId || state.batch.owner !== message.instance) {
     throw new Error('この保存処理は終了したか、別の作業ページに引き継がれました。');
   }
 }
+/** @param {Session} state */
 function normalizeManagedChromeOwnership(state) {
   if (!managed(state)||state.batch.destination === 'downloads') for (const job of state.jobs) {
     if (job.status === 'interrupted' && (hasDownloadId(job) || job.submission) && !job.chromeOutcomeKnown) {
@@ -729,34 +831,39 @@ function normalizeManagedChromeOwnership(state) {
   }
   return state;
 }
+/** @param {Session} state */
 function requireTransferBudget(state) {
   const budget=state.batch?.transferBudget;
-  if (budget?.version !== MEDIA_POLICY_VERSION || state.batch.transferPolicyLegacy) {
+  if (budget?.version !== MEDIA_POLICY_VERSION || state.batch?.transferPolicyLegacy) {
     throw new Error('以前の保存処理には容量・時間の記録がありません。保存先を確認してから新しい保存として準備してください。');
   }
   transferBudgetRemaining(budget); // Validate a persisted policy before use.
   return budget;
 }
+/** @param {Session} state @param {Job} job */
 function transferAttempt(state,job) {
   const attempts=state.batch?.transferBudget?.attempts;
   return attempts && Object.hasOwn(attempts,job.id) ? attempts[job.id] : undefined;
 }
+/** @param {Session} state @param {Job} job @param {string} status */
 function knownTransferOutcome(state,job,status) {
   const budget=state.batch?.transferBudget,attempt=transferAttempt(state,job);
-  if (!budget || attempt?.status !== 'unknown') return;
+  if (!state.batch || !budget || attempt?.status !== 'unknown') return;
   // We still charge the full source reservation: learning a real file outcome
   // cannot reconstruct how many source bytes the departed owner consumed.
   state.batch.transferBudget={...budget,attempts:{...budget.attempts,[job.id]:{...attempt,status,usageUnknown:Boolean(job.transfer?.usageUnknown)}}};
 }
+/** @param {Session} state @param {Job} job */
 function recoverKnownChromeTransfer(state,job) {
   if (!state || state.batch?.destination !== 'downloads' || !(job.outcomeUnknown || job.transfer?.usageUnknown || job.transfer?.outputUnknown)
     || !job.chromeOutcomeKnown || !['complete','interrupted'].includes(job.status)) return;
   knownTransferOutcome(state,job,job.status);
   delete job.outcomeUnknown;
 }
+/** @param {Session} state @param {Job} job */
 function markManagedOutcomeUnknown(state,job) {
   job.outcomeUnknown=true;
-  if (state.batch.destination === 'downloads' && (hasDownloadId(job) || job.submission)) {
+  if (state.batch?.destination === 'downloads' && (hasDownloadId(job) || job.submission)) {
     // Only an actual Chrome terminal result can resolve a Blob ownership doubt.
     recoverKnownChromeTransfer(state,job);
   } else if (job.status !== 'complete') {
@@ -766,7 +873,9 @@ function markManagedOutcomeUnknown(state,job) {
     job.error='書き込みの結果を確認できません。保存先のファイルを確認してから新しい保存として準備してください。';
   }
 }
+/** @param {Session} state */
 function abandonManagedTransfers(state) {
+  if (!state.batch) return;
   const budget=state.batch?.transferBudget;
   if (budget?.version !== MEDIA_POLICY_VERSION) {
     state.batch.transferPolicyLegacy=true;
@@ -780,8 +889,8 @@ function abandonManagedTransfers(state) {
     const outputKnown=job.status==='complete' && (state.batch.destination === 'directory' || job.chromeOutcomeKnown);
     const noFileAccepted=state.batch.destination === 'downloads' && !hasDownloadId(job) && !job.submission;
     const outputUnknown=!(outputKnown || noFileAccepted);
-    const outputBytes=outputKnown && Number.isSafeInteger(job.bytesReceived) && job.bytesReceived>=0 ? job.bytesReceived : 0;
-    state.batch.transferBudget=settleTransferAttempt(state.batch.transferBudget,{attemptId:job.id,outcome:'unknown',outputBytes,outputUnknown});
+    const outputBytes=outputKnown && Number.isSafeInteger(job.bytesReceived) && job.bytesReceived !== undefined && job.bytesReceived>=0 ? job.bytesReceived : 0;
+    state.batch.transferBudget=settleTransferAttempt(requireTransferBudget(state),{attemptId:job.id,outcome:'unknown',outputBytes,outputUnknown});
     job.transfer={...job.transfer,settledAt:Date.now(),settlement:'unknown',usageUnknown:true,outputUnknown,outputBytes};
     if (state.batch.destination === 'directory') {
       if (job.status === 'complete') knownTransferOutcome(state,job,'complete');
@@ -796,6 +905,7 @@ function abandonManagedTransfers(state) {
     } else { job.outcomeUnknown=true;recoverKnownChromeTransfer(state,job); }
   }
 }
+/** @param {Session} state @param {ManagedMessage} message */
 function managedReservation(state,message) {
   requireOwner(state,message);
   const budget=requireTransferBudget(state);
@@ -805,7 +915,7 @@ function managedReservation(state,message) {
   }
   const existing=transferAttempt(state,job);
   if (existing?.status === 'reserved') {
-    if (!job.transfer || Date.now() >= job.transfer.deadline || Date.now() >= budget.deadline) throw new Error('この保存試行の制限時間を超えました。');
+    if (!job.transfer || job.transfer.deadline===undefined || Date.now() >= job.transfer.deadline || Date.now() >= budget.deadline) throw new Error('この保存試行の制限時間を超えました。');
     return;
   }
   const original=(state.batch.format || 'original') === 'original';
@@ -820,6 +930,7 @@ function managedReservation(state,message) {
   job.transfer={maxBytes,maxOutputBytes,deadline:Math.min(budget.deadline,startedAt+MEDIA_LIMITS.original.timeoutMs),startedAt};
   job.status='in_progress';
 }
+/** @param {Session} state @param {ManagedMessage} message */
 function managedSettlement(state,message) {
   requireOwner(state,message);requireTransferBudget(state);
   const job=state.jobs.find(job=>job.id===message.jobId);
@@ -838,13 +949,13 @@ function managedSettlement(state,message) {
       // write. Strengthen the outcome monotonically without undoing completed
       // accounting or allowing the file to become freely retriable.
       job.transfer={...job.transfer,acknowledgementUnknown:true};
-      const budget=state.batch.transferBudget;
+      const budget=requireTransferBudget(state);
       state.batch.transferBudget={...budget,attempts:{...budget.attempts,[job.id]:{...attempt,outcomeUnknown:true}}};
       markManagedOutcomeUnknown(state,job);
     }
     return;
   }
-  state.batch.transferBudget=settleTransferAttempt(state.batch.transferBudget,{attemptId:job.id,
+  state.batch.transferBudget=settleTransferAttempt(requireTransferBudget(state),{attemptId:job.id,
     bytesReceived:message.bytesReceived,outcome:message.outcome,outputBytes:message.outputBytes ?? 0,
     outputUnknown:message.outputUnknown ?? message.outcome==='unknown'});
   job.transfer={...job.transfer,settledAt:Date.now(),settlement:message.outcome,
@@ -854,6 +965,7 @@ function managedSettlement(state,message) {
     job.transfer.usageUnknown=message.outcome === 'unknown';markManagedOutcomeUnknown(state,job);
   }
 }
+/** @param {Session} state @param {string} key */
 function requireDirectoryKey(state,key) {
   if (typeof key !== 'string' || key.length > 180 || !(key === `session:${state.id}` || key.startsWith(`session:${state.id}:`) && key.length > `session:${state.id}:`.length)) throw new Error('保存先の参照が正しくありません。フォルダを選び直してください。');
 }
@@ -916,7 +1028,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond) => {
         const sourceBatchId=message.sourceBatchId;
         if (sourceBatchId && (sourceBatchId !== state.batch?.id || [...chosen].some(url=>!state.jobs.some(job=>job.url === url && job.status === 'interrupted')))) throw new Error('中断した保存処理が変更されました。最新の保存結果を確認してください。');
         const candidates=sourceBatchId ? mergeItems(state.jobs.filter(job=>job.status === 'interrupted').map(job=>({url:job.url})),selectableItems(state)) : selectableItems(state);
-        const items = candidates.filter(item=>chosen.has(item.url) && allowedURL(item.url,KIND) && (KIND !== 'videos' || item.type === 'direct'));
+        const items = candidates.filter(item=>chosen.has(item.url) && allowedURL(item.url,KIND));
         if (items.length !== chosen.size) throw new Error('保存する画像が変更されました。選択を確認してからもう一度保存してください。');
         if (!items.length) throw new Error('保存する対象を選んでください。');
         const settings = saveSettings(message.settings || state.saveSettings, state.title);
@@ -925,7 +1037,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond) => {
         state.batch = {...settings,id:crypto.randomUUID(),owner:message.instance,
           ...(requiresWorkspace(settings) ? {transferBudget:createTransferBudget()} : {}),...(sourceBatchId ? {sourceBatchId} : {})};
         state.ui={...state.ui,saveScope:'selection',failedBatchId:null};
-        state.jobs = items.map((item,i)=>({id:crypto.randomUUID(),logicalJobId:crypto.randomUUID(),url:item.url,status:'queued',completionApplied:false,filename:['directory','zip'].includes(settings.destination) ? downloadName(item,settings.folderName,i,KIND,settings.format).split('/').pop() : downloadName(item,settings.folderName,i,KIND,settings.format)}));
+        state.jobs = items.map((item,i)=>({id:crypto.randomUUID(),logicalJobId:crypto.randomUUID(),url:item.url,status:'queued',completionApplied:false,filename:['directory','zip'].includes(settings.destination) ? downloadName(item,settings.folderName,i,KIND,settings.format).split('/').pop() ?? '' : downloadName(item,settings.folderName,i,KIND,settings.format)}));
         if (managed(state)) { await save(state); return state; }
         return pump(state);
       }
@@ -965,7 +1077,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond) => {
           // completion. The page can report preparation or a conversion error.
           if (state.batch.destination === 'downloads' && update.status === 'complete') continue;
           job.status = update.status;
-          for (const key of ['bytesReceived','totalBytes']) if (Number.isFinite(update[key]) && update[key] >= 0) job[key] = update[key];
+          for (const key of /** @type {const} */ (['bytesReceived','totalBytes'])) if (Number.isFinite(update[key]) && update[key] >= 0) job[key] = update[key];
           if (typeof update.filename === 'string' && !/[\\/]/.test(update.filename)) job.filename = update.filename.slice(0,240);
           // Retry may deliver a later ZIP by another route. Keep the outcome per image.
           if (state.batch.destination === 'zip' && job.status === 'complete' && update.zipShared === true) job.zipShared=true;
@@ -1003,7 +1115,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond) => {
           // Read the already committed ownership record without acquiring the
           // codec/resource Web Lock inside the worker's mutation queue. The
           // page retains this immutable lease until native terminal evidence.
-          const snapshot=(await chrome.storage.session.get('imagecrate.imageResources.v1'))['imagecrate.imageResources.v1']||{};
+          const snapshot=await resourceSnapshot();
           if(snapshot[lease.id]?.owner!==expected)throw new Error('変換画像の資源予約が失効しました。');
           job.resourceLease={id:lease.id,owner:expected};
         }
@@ -1038,7 +1150,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond) => {
           if (!transferBudgetRemaining(budget)) throw new Error('今回の保存の容量予算を使い切りました。新しい保存として準備してください。');
           if (!transferOutputBudgetRemaining(budget)) throw new Error('今回の保存の出力容量予算を使い切りました。新しい保存として準備してください。');
           for (const job of state.jobs.filter(job=>job.status==='interrupted')) {
-            if (job.outcomeUnknown || ['reserved','unknown'].includes(transferAttempt(state,job)?.status)) throw new Error('前の書き込みの結果を確認できません。保存先を確認してから新しい保存として準備してください。');
+            if (job.outcomeUnknown || ['reserved','unknown'].includes(transferAttempt(state,job)?.status ?? '')) throw new Error('前の書き込みの結果を確認できません。保存先を確認してから新しい保存として準備してください。');
             if ((Object.hasOwn(budget.logicalAttempts,job.logicalJobId) ? budget.logicalAttempts[job.logicalJobId] : 0) >= budget.maxAttempts) throw new Error('この画像の再試行回数の上限に達しました。新しい保存として準備してください。');
           }
         }
@@ -1069,6 +1181,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond) => {
 // Downloads and a persistent alarm can wake a suspended worker after its last
 // workspace has closed. The 30-second acceptance deadline is checked on wake;
 // Chrome may deliver the alarm later (at least one minute on Chrome 116).
+/** @param {number} [downloadId] */
 async function reconcilePendingStates(downloadId, includeKnown = false) {
   for (const state of await all()) {
     try {

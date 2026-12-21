@@ -17,10 +17,12 @@ export function zipByteLimit(client = globalThis.navigator) {
 }
 
 // The first entry is always accepted: its own per-file limit already applies.
+/** @param {number} archivedBytes @param {number} nextBytes @param {number} limit */
 export function fitsZip(archivedBytes, nextBytes, limit) {
   return archivedBytes === 0 || archivedBytes + nextBytes <= limit;
 }
 
+/** @param {string} url @param {string} filename @param {ReadOptions} [options] */
 export async function readOriginalBlob(url, filename, options = {}) {
   // readMediaBlob refuses an empty body instead of archiving an empty file.
   const source = await readMediaBlob(url, options);
@@ -31,9 +33,20 @@ export async function readOriginalBlob(url, filename, options = {}) {
 
 // Resolves `done` with true only once the file was handed over: the share sheet
 // reported success, or the user confirmed an unobservable browser download.
+/**
+ * @param {{blob:Blob,filename:string,signal?:AbortSignal,onState?:(name:string,error?:unknown)=>void,deliver?:typeof shareOrDownloadZip}} options
+ */
 export function createZipDelivery({blob, filename, signal, onState = () => {}, deliver = shareOrDownloadZip}) {
-  let settle, busy = false, finished = false, download = null, method = null;
+  /** @type {(delivered:boolean)=>void} */
+  let settle;
+  let busy = false, finished = false;
+  /** @type {{release:()=>void}|null} */
+  let download = null;
+  /** @type {string|null} */
+  let method = null;
+  /** @type {Promise<boolean>} */
   const done = new Promise(resolve => { settle = resolve; });
+  /** @param {string|null} result */
   const finish = result => {
     if (finished) return;
     finished = true;

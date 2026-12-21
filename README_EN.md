@@ -89,8 +89,9 @@ npm run check
 # Build the Chrome Web Store zip (contents of extension/ at the archive root)
 npm run package
 
-# Browser tests (requires devDependencies)
+# Strict type checking and browser tests (require devDependencies)
 npm ci
+npm run typecheck
 npm run test:browser
 npm run test:ux
 npm run test:security

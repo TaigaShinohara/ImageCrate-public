@@ -23,6 +23,7 @@ for (let i = 0; i < 256; i++) {
   CRC_TABLE_3[i] = c >>> 0;
 }
 
+/** @param {Uint8Array} bytes */
 export function crc32(bytes, previous = 0) {
   let crc = (previous ^ -1) >>> 0;
   const len = bytes.length;
@@ -43,6 +44,7 @@ export function crc32(bytes, previous = 0) {
 }
 
 // Read in slices so a large entry is never duplicated in memory as a whole.
+/** @param {Blob} blob */
 export async function computeBlobCrc32(blob, sliceBytes = 4 * 1024 * 1024) {
   let crc = 0;
   for (let offset = 0; offset < blob.size; offset += sliceBytes) {
@@ -68,7 +70,9 @@ function dosDateTime(date = new Date()) {
 
 export class ZipArchive {
   constructor() {
+    /** @type {{nameBytes:Uint8Array,crc:number,size:number,time:number,date:number,offset:number}[]} */
     this.entries = [];
+    /** @type {BlobPart[]} */
     this.chunks = [];
     this.offset = 0;
   }
@@ -76,8 +80,8 @@ export class ZipArchive {
   /**
    * Add a file to the archive.
    * @param {string} filename - UTF-8 relative filename
-   * @param {Uint8Array|Blob} data - file content
-   * @param {Object} [options]
+   * @param {Uint8Array<ArrayBuffer>|Blob} data - file content
+   * @param {{crc?:number,date?:Date}} [options]
    */
   async addFile(filename, data, options = {}) {
     const cleanName = filename.replace(/\\/g, '/').replace(/^\/+/, '');

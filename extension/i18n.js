@@ -10,23 +10,29 @@ const safari = Boolean(globalThis.chrome?.runtime?.getURL?.('')?.startsWith('saf
 // Safari has no downloads API, so copy that offers it would lead nowhere.
 export const lacksDownloads = () => Boolean(globalThis.chrome) && !globalThis.chrome.downloads?.download;
 
+/** @param {string} source */
 const template = source => {
   const text = english && Object.hasOwn(EN, source) ? EN[source] : source;
   return safari ? text.replaceAll('Chrome', 'Safari') : text;
 };
+/** @param {string} text @param {Record<string,unknown>} [params] */
 const fill = (text, params) => params ? text.replace(/\{(\w+)\}/g, (all, name) => Object.hasOwn(params, name) ? String(params[name]) : all) : text;
 
+/** @param {string} source @param {Record<string,unknown>} [params] */
 export const t = (source, params) => fill(template(source), params);
 
+/** @type {ReturnType<typeof compile>|undefined} */
 let patterns;
 const compile = () => Object.keys(EN).filter(key => /\{\w+\}/.test(key))
   .sort((a, b) => b.replace(/\{\w+\}/g, '').length - a.replace(/\{\w+\}/g, '').length)
   .map(key => {
+    /** @type {string[]} */
     const names = [];
     const body = key.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\{(\w+)\}/g, (all, name) => { names.push(name); return '([\\s\\S]*?)'; });
     return {key, names, match:new RegExp(`^${body}$`)};
   });
 
+/** @param {unknown} text @returns {string} */
 export function tr(text) {
   const value = String(text ?? '');
   if (!english) return safari ? value.replaceAll('Chrome', 'Safari') : value;
@@ -45,6 +51,7 @@ export function localizeDocument(root = globalThis.document) {
   if (!english && !safari) return;
   const walker = root.createTreeWalker(root.body, 4 /* text nodes */);
   for (let node; (node = walker.nextNode());) {
+    if (node.nodeValue === null) continue;
     const text = node.nodeValue.trim();
     if (text) node.nodeValue = node.nodeValue.replace(text, () => tr(text));
   }

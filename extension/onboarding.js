@@ -20,6 +20,7 @@ export const PAGES = Object.freeze([
   {id:'start', heading:'画像集めで、困ることは？', subtext:'選ぶと一覧にヒントを出します。選ばなくても始められます。', visualLabel:'困りごとの選択肢'},
 ]);
 
+/** @param {number} currentPage @param {number} totalPages */
 export function computeWindowDots(currentPage, totalPages) {
   const safeTotal = Math.max(1, Number(totalPages) || 1);
   const safeCurrent = Math.max(0, Math.min(Number(currentPage) || 0, safeTotal - 1));
@@ -55,14 +56,17 @@ export function computeWindowDots(currentPage, totalPages) {
   };
 }
 
+/** @param {string|null} painId */
 export function getPainOption(painId) {
   return PAIN_OPTIONS.find(option => option.id === painId) || PAIN_OPTIONS.find(option => option.id === 'unsure');
 }
 
+/** @returns {IntroState} */
 export function defaultOnboardingState() {
   return {version:ONBOARDING_VERSION, currentPage:0, answers:{painPoint:null}, completed:false};
 }
 
+/** @param {number} value */
 const pageIndex = value => Math.max(0, Math.min(Number.isSafeInteger(value) ? value : 0, PAGES.length - 1));
 
 function defaultStorage() {
@@ -87,6 +91,7 @@ export function loadOnboardingState(storage = defaultStorage()) {
   }
 }
 
+/** @param {IntroState} state */
 export function saveOnboardingState(state, storage = defaultStorage()) {
   if (!storage || typeof storage.setItem !== 'function') return;
   try {
@@ -108,6 +113,7 @@ export function shouldAutoShowOnboarding({
   return !(state.completed && state.version === ONBOARDING_VERSION);
 }
 
+/** @template {keyof HTMLElementTagNameMap} K @param {K} tag @param {string} [className] @param {string} [text] */
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -115,6 +121,7 @@ function el(tag, className, text) {
   return node;
 }
 
+/** @param {string} name @param {string} [className] */
 function svgIcon(name, className = 'icon ob-svg-icon') {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('class', className);
@@ -125,6 +132,7 @@ function svgIcon(name, className = 'icon ob-svg-icon') {
   return svg;
 }
 
+/** @param {typeof PAGES[number]} page */
 function buildVisual(page) {
   const root = el('div', 'ob-scene');
   if (page.id === 'intro') {
@@ -149,12 +157,14 @@ function buildVisual(page) {
   return root;
 }
 
+/** @param {IntroOptions} [options] */
 export function createOnboardingController({
-  dialog = document.getElementById('onboarding'),
+  dialog: target = /** @type {HTMLDialogElement|null} */ (document.getElementById('onboarding')),
   storage = defaultStorage(),
   onComplete = () => {},
 } = {}) {
-  if (!dialog) return null;
+  if (!target) return null;
+  const dialog = target;
 
   let state = loadOnboardingState(storage);
   const els = Object.fromEntries(['back', 'skip', 'dots', 'sr-location', 'stage', 'heading', 'subtext', 'visual', 'choices', 'next']
@@ -195,12 +205,14 @@ export function createOnboardingController({
     els.next.textContent = last ? t('画像一覧を開いて選ぶ') : t('次へ');
   }
 
+  /** @param {number} target */
   function goToPage(target) {
     state.currentPage = pageIndex(target);
     render();
-    if (dialog.open && (!dialog.contains(document.activeElement) || document.activeElement.disabled)) els.heading.focus();
+    if (dialog.open && (!dialog.contains(document.activeElement) || (document.activeElement && 'disabled' in document.activeElement && document.activeElement.disabled))) els.heading.focus();
   }
 
+  /** @param {boolean} skipped */
   function finish(skipped) {
     state.completed = true;
     saveOnboardingState(state, storage);
@@ -215,11 +227,12 @@ export function createOnboardingController({
     else goToPage(state.currentPage + 1);
   });
 
+  /** @type {{x:number,y:number,at:number}|null} */
   let touch = null;
-  els.stage.addEventListener('touchstart', event => {
+  els.stage.addEventListener('touchstart', /** @param {TouchEvent} event */ event => {
     touch = event.touches.length === 1 ? {x:event.touches[0].clientX, y:event.touches[0].clientY, at:Date.now()} : null;
   }, {passive:true});
-  els.stage.addEventListener('touchend', event => {
+  els.stage.addEventListener('touchend', /** @param {TouchEvent} event */ event => {
     if (!touch || event.changedTouches.length !== 1) return;
     const dx = event.changedTouches[0].clientX - touch.x;
     const dy = event.changedTouches[0].clientY - touch.y;

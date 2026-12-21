@@ -1,9 +1,11 @@
 // Opening ImageCrate does not request persistent access to image hosts.
 // The workspace uses existing access and leaves any extra grant to an
 // explicit preview or save action after the user can see the image sources.
-export function createPreviewStartup({onOpen,onError=()=>{}}={}){
+/** @param {{onOpen?:(tab:chrome.tabs.Tab)=>unknown,onError?:(error:unknown)=>void}} [options] */
+export function createPreviewStartup({onOpen=()=>{},onError=()=>{}}={}){
   const opening=new Map();
   return {
+    /** @param {chrome.tabs.Tab} tab */
     open(tab){
       if(tab?.id==null)return Promise.resolve(onError(new Error('元ページは閉じられています。')));
       if(opening.has(tab.id))return opening.get(tab.id);

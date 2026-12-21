@@ -15,6 +15,7 @@ export function canShareFiles() {
 
 // The browser reports neither success nor failure of an anchor download. The
 // URL stays valid until the caller releases it, so the file can be saved again.
+/** @param {Blob} blob @param {string} filename */
 export function downloadBlob(blob, filename) {
   if (typeof document === 'undefined') throw new Error('このブラウザではZIPを保存できません。');
   const url = URL.createObjectURL(blob);
@@ -29,6 +30,7 @@ export function downloadBlob(blob, filename) {
   return {release() { if (released) return; released = true; URL.revokeObjectURL(url); }};
 }
 
+/** @param {Blob} blob @returns {Promise<ShareResult>} */
 export async function shareOrDownloadZip(blob, filename = 'ImageCrate.zip') {
   if (!(blob instanceof Blob) || blob.size === 0) {
     throw new Error('保存するZIPデータがありません。');
@@ -43,11 +45,11 @@ export async function shareOrDownloadZip(blob, filename = 'ImageCrate.zip') {
       return { ok: true, method: 'share', bytes: blob.size };
     } catch (error) {
       // If the user cancelled/closed the native share sheet, do not trigger fallback download
-      if (error?.name === 'AbortError') {
+      if (error && typeof error === 'object' && 'name' in error && error.name === 'AbortError') {
         return { ok: false, aborted: true, method: 'share', bytes: blob.size };
       }
       // The click that started a long save has expired. A new click can share.
-      if (error?.name === 'NotAllowedError') {
+      if (error && typeof error === 'object' && 'name' in error && error.name === 'NotAllowedError') {
         return { ok: false, needsGesture: true, method: 'share', bytes: blob.size };
       }
       // For other share errors, fall through to browser download fallback

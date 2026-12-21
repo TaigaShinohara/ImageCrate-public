@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "strict": true,
+    "noEmit": true,
+    "target": "ES2023",
+    "module": "ESNext",
+    "types": ["chrome"]
+  },
+  "include": ["extension/**/*.js", "types/**/*.d.ts"]
+}
