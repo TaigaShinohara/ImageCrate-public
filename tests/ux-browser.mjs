@@ -25,7 +25,7 @@ await mkdir(output, { recursive: true });
 const workerPath = join(extension, 'background.js');
 await writeFile(workerPath, (await readFile(workerPath, 'utf8'))
   .replace('let finished=false;', 'globalThis.__qaFilenameEvents ||= [];globalThis.__qaFilenameEvents.push(item);let finished=false;')
-  .replace('if (alarm.name !== RECOVERY_ALARM)', 'globalThis.__qaAlarmEvents ||= [];globalThis.__qaAlarmEvents.push(alarm.name);if (alarm.name !== RECOVERY_ALARM)')
+  + '\nglobalThis.__qaAlarmEvents=[];chrome.alarms.onAlarm.addListener(alarm=>globalThis.__qaAlarmEvents.push(alarm?.name));'
   + '\nglobalThis.__qaOpenWorkspace=openWorkspace;globalThis.__qaCollect=collect;globalThis.__qaSerial=serial;globalThis.__qaBudget={createTransferBudget,reserveTransferAttempt};\n');
 const manifestPath = join(extension, 'manifest.json');
 const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));

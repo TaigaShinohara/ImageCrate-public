@@ -52,6 +52,9 @@ async function assertFilterGeometry(workspace,label) {
   // panel in requestAnimationFrame. Read layout only after that work settles.
   await workspace.waitForFunction(()=>document.querySelector('#filters').open && document.querySelector('#filters > summary').getAttribute('aria-expanded')==='true');
   await workspace.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  // The reveal transform can give a 44px label fractional bounds mid-frame.
+  await workspace.evaluate(()=>Promise.all(document.querySelector('#filter-panel')
+    .getAnimations().map(animation=>animation.finished.then(()=>undefined))));
   const geometry=await workspace.evaluate(()=>{
     const rect=element=>{const box=element.getBoundingClientRect();return {left:box.left,top:box.top,right:box.right,bottom:box.bottom,width:box.width,height:box.height};};
     return {
@@ -64,7 +67,7 @@ async function assertFilterGeometry(workspace,label) {
   });
   const overlaps=(a,b)=>Math.min(a.right,b.right)-Math.max(a.left,b.left)>1 && Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1;
   for(const field of geometry.fields) {
-    assert.ok(field.width>0 && field.height>=44,`${label}: ${field.id} has a usable field rectangle`);
+    assert.ok(field.width>0 && field.height>=44,`${label}: ${field.id} has a usable field rectangle (${field.width} × ${field.height})`);
     assert.ok(field.left>=0 && field.right<=geometry.width+1 && field.top>=0 && field.bottom<=Math.min(geometry.height,geometry.footerTop)+1,`${label}: ${field.id} stays in the viewport above the footer`);
     assert.ok(field.left>=geometry.panel.left-1 && field.right<=geometry.panel.right+1 && field.top>=geometry.panel.top-1 && field.bottom<=geometry.panel.bottom+1,`${label}: ${field.id} stays inside its panel`);
   }
