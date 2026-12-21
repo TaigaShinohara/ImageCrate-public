@@ -423,7 +423,8 @@ body:has(.onboarding-dialog[open]) { overflow: hidden; }
   .save-actions { flex: 1 1 158px; min-width: 0; }
   /* During ZIP handoff the batch summary already names the file and format.
      Keep Stop, the next action and its status together above Safari's toolbar. */
-  .footer-inner:has(#zip-delivery:not([hidden])) :is(.destination-row, #save) { display: none; }
+  #cancel:not([hidden]) ~ #save:disabled { display: none; }
+  .footer-inner:has(#zip-delivery:not([hidden])) .destination-row { display: none; }
   .footer-inner:has(#zip-delivery:not([hidden])) .batch-panel { padding-top: 4px; gap: 4px 12px; }
   .zip-delivery > button { flex: 1 1 auto; min-width: 0; min-height: 48px; padding-inline: 12px; }
   .zip-delivery:has(#zip-confirm:not([hidden])) #zip-deliver {
