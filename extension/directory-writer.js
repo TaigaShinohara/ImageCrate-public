@@ -1,6 +1,6 @@
 import {extensionForBytes, resolveImageFilename} from './image-format.js';
 import {MEDIA_LIMITS} from './media-limits.js';
-import {createMediaOperation, openMediaReader} from './media-reader.js';
+import {createMediaOperation, openMediaReader, withReceivedBytes} from './media-reader.js';
 
 const encoder = new TextEncoder();
 const LOCK = 'imagecrate-directory-write';
@@ -125,8 +125,7 @@ async function transfer(directory, filename, url, options, context) {
     // Never present that result as a known absent file or permit auto-retry.
     uncertain = closeFulfilled || [...pendingIO].some(item => ['create', 'open', 'write', 'close'].includes(item.stage));
     if (uncertain) throw outcomeUnknown(error, entry, source?.observedBytes || 0);
-    try { error.bytesReceived = Math.max(error.bytesReceived || 0, source?.observedBytes || 0); } catch {}
-    throw error;
+    throw withReceivedBytes(error, source?.observedBytes || 0, '画像の書き込みに失敗しました。');
   } finally {
     if (!committed) {
       operation.abort();

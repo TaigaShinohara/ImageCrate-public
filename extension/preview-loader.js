@@ -127,7 +127,9 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
     const acquire=amounts=>{
       const acquiring=coordinator.reserve(ownerId,amounts).then(async lease=>{
         if(operation.signal.aborted){await cleanup(lease.release());throw abortError(operation.signal);}
-        reservations.push(lease);return lease;
+        // fetchGrant owns the fetch slot, including a late grant after abort.
+        if(!amounts.fetches)reservations.push(lease);
+        return lease;
       });
       // The UI wait can abort before the ledger grant arrives. Keep the
       // acquisition and its late release in drain's ownership until settled.

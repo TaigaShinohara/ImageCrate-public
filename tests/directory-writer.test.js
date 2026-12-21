@@ -377,3 +377,10 @@ test('null lookup rejection does not authorize creating a file or leak a TypeErr
   await assert.rejects(writeImage(directory,'photo.png','https://example.test/image',{fetchImpl:async()=>image()}),/画像の書き込みに失敗/);
   assert.equal(creates,0);
 });
+
+test('immutable write failures retain bytes and resource cleanup', async () => {
+  const cause = Object.freeze(new DOMException('disk full', 'QuotaExceededError'));
+  const h = directoryFixture({onWrite:async () => { throw cause; }});
+  await assert.rejects(writeImage(h.directory, 'photo.png', 'https://images.test/photo.png', {fetchImpl:async () => image()}),
+    error => error.name === cause.name && error.bytesReceived === 3 && error.resourcesSettled instanceof Promise);
+});

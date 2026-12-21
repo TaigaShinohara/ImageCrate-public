@@ -65,11 +65,18 @@ export function defaultOnboardingState() {
 
 const pageIndex = value => Math.max(0, Math.min(Number.isSafeInteger(value) ? value : 0, PAGES.length - 1));
 
-export function loadOnboardingState(storage = globalThis.localStorage) {
+function defaultStorage() {
+  // Browser policy can reject access before getItem or setItem runs.
+  try { return globalThis.localStorage; } catch { return null; }
+}
+
+export function loadOnboardingState(storage = defaultStorage()) {
   const fallback = defaultOnboardingState();
   if (!storage || typeof storage.getItem !== 'function') return fallback;
   try {
-    const parsed = JSON.parse(storage.getItem(ONBOARDING_STORAGE_KEY));
+    const saved = storage.getItem(ONBOARDING_STORAGE_KEY);
+    if (saved === null) return fallback;
+    const parsed = JSON.parse(saved);
     if (!parsed || typeof parsed !== 'object') return fallback;
     const current = parsed.version === ONBOARDING_VERSION;
     const painPoint = PAIN_OPTIONS.some(o => o.id === parsed.answers?.painPoint) ? parsed.answers.painPoint : null;
@@ -80,7 +87,7 @@ export function loadOnboardingState(storage = globalThis.localStorage) {
   }
 }
 
-export function saveOnboardingState(state, storage = globalThis.localStorage) {
+export function saveOnboardingState(state, storage = defaultStorage()) {
   if (!storage || typeof storage.setItem !== 'function') return;
   try {
     storage.setItem(ONBOARDING_STORAGE_KEY, JSON.stringify({version:ONBOARDING_VERSION, currentPage:pageIndex(state.currentPage),
@@ -89,7 +96,7 @@ export function saveOnboardingState(state, storage = globalThis.localStorage) {
 }
 
 export function shouldAutoShowOnboarding({
-  storage = globalThis.localStorage,
+  storage = defaultStorage(),
   search = globalThis.location?.search || '',
   webdriver = globalThis.navigator?.webdriver === true,
 } = {}) {
@@ -144,7 +151,7 @@ function buildVisual(page) {
 
 export function createOnboardingController({
   dialog = document.getElementById('onboarding'),
-  storage = globalThis.localStorage,
+  storage = defaultStorage(),
   onComplete = () => {},
 } = {}) {
   if (!dialog) return null;

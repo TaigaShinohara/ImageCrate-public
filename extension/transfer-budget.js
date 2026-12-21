@@ -2,12 +2,39 @@ import {MEDIA_LIMITS, MEDIA_POLICY_VERSION, ResourceLimitError} from './media-li
 
 function integer(value) { return Number.isSafeInteger(value) && value >= 0; }
 function fail(message, code) { throw new ResourceLimitError(message, code); }
+/**
+ * @param {{attempts: Record<string, {logicalJobId:string, status:string, maxBytes:number,
+ *   maxOutputBytes:number, bytesReceived:number} | null>, logicalAttempts: Record<string, number>,
+ *   maxAttempts:number, reservedBytes:number, reservedOutputBytes:number}} budget
+ */
+function validAttempts(budget) {
+  const {attempts, logicalAttempts, maxAttempts} = budget;
+  if (!attempts || typeof attempts !== 'object' || Array.isArray(attempts)
+    || !logicalAttempts || typeof logicalAttempts !== 'object' || Array.isArray(logicalAttempts)) return false;
+  for (const count of Object.values(logicalAttempts)) {
+    if (!integer(count) || count > maxAttempts) return false;
+  }
+  // Only live reservations may be refunded. Reconcile both totals before
+  // accepting a restored ledger, including when resuming an existing attempt.
+  let bytes = 0, output = 0;
+  for (const attempt of Object.values(attempts)) {
+    if (!attempt || !id(attempt.logicalJobId) || !own(logicalAttempts, attempt.logicalJobId)
+      || !['reserved','complete','interrupted','unknown'].includes(attempt.status)
+      || !integer(attempt.maxBytes) || !attempt.maxBytes || !integer(attempt.maxOutputBytes)
+      || !integer(attempt.bytesReceived)) return false;
+    if (attempt.status === 'reserved') {
+      bytes += attempt.maxBytes;
+      output += attempt.maxOutputBytes;
+    }
+  }
+  return bytes === budget.reservedBytes && output === budget.reservedOutputBytes;
+}
 function validate(budget) {
   if (budget?.version !== MEDIA_POLICY_VERSION || !integer(budget.startedAt) || !integer(budget.deadline)
     || budget.deadline < budget.startedAt || !integer(budget.maxBytes) || !integer(budget.maxAttempts)
     || !budget.maxAttempts || !integer(budget.consumedBytes) || !integer(budget.reservedBytes)
     || !integer(budget.outputBytes) || !integer(budget.maxOutputBytes) || !integer(budget.reservedOutputBytes)
-    || budget.maxOutputBytes > MEDIA_LIMITS.batch.maxOutputBytes || !budget.attempts || !budget.logicalAttempts
+    || budget.maxOutputBytes > MEDIA_LIMITS.batch.maxOutputBytes || !validAttempts(budget)
     || budget.maxBytes > MEDIA_LIMITS.batch.maxBytes || budget.maxAttempts > MEDIA_LIMITS.batch.maxAttempts
     || budget.deadline - budget.startedAt > MEDIA_LIMITS.batch.timeoutMs) {
     fail('保存予算を確認できません。新しい保存として準備してください。', 'invalid-budget');

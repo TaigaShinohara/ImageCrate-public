@@ -165,3 +165,15 @@ test('WebP encoding support follows the type the canvas actually returns',async(
   assert.equal(await canEncodeWebP(environment('image/png')),false);
   assert.equal(await canEncodeWebP({}),false);
 });
+
+test('conversion charges received bytes even if the decoder rejects with a primitive', async () => {
+  const h = fixture({decodeImpl:async () => { throw 'failed'; }});
+  await assert.rejects(convertImage('https://images.test/a', 'png', h.options),
+    error => error instanceof Error && error.bytesReceived === 3);
+});
+
+test('frozen network TypeErrors still use the safe conversion message', async () => {
+  const h = fixture({fetchImpl:async () => { throw Object.freeze(new TypeError('https://images.test/a?signature=synthetic')); }});
+  await assert.rejects(convertImage('https://images.test/a', 'png', h.options),
+    error => !error.message.includes('signature') && error.bytesReceived === 0);
+});
