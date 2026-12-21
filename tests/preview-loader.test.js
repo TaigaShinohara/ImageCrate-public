@@ -465,3 +465,20 @@ test('a granted host or another engine keeps its fetch error instead of asking a
   const other=harness({sourceAccess:async()=>true,fetch:()=>{throw new TypeError('Failed to fetch');}});
   await assert.rejects(other.controller.load('https://images.test/a'),{name:'TypeError'});await other.controller.dispose();
 });
+
+test('preview releases each fetch reservation exactly once', async () => {
+  const resources = resource();
+  const reserve = resources.coordinator.reserve.bind(resources.coordinator);
+  let releases = 0;
+  resources.coordinator = {...resources.coordinator, async reserve(owner, amounts) {
+    const lease = await reserve(owner, amounts);
+    if (!amounts.fetches) return lease;
+    return {...lease, release() { releases++; return lease.release(); }};
+  }};
+  const h = harness({resources});
+  h.add();
+  const result = await h.controller.load('https://images.test/a');
+  result.release();
+  await h.controller.dispose();
+  assert.equal(releases, 1);
+});

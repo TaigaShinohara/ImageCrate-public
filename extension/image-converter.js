@@ -1,5 +1,5 @@
 import {MEDIA_LIMITS} from './media-limits.js';
-import {createMediaOperation,readMediaBlob} from './media-reader.js';
+import {createMediaOperation,readMediaBlob,withReceivedBytes} from './media-reader.js';
 import {inspectImage} from './image-metadata.js';
 import {decodeStaticImage,imageResourceCoordinator} from './image-decoder.js';
 
@@ -85,8 +85,7 @@ export async function convertImage(url,format,{
     transferred=true;return output;
   }catch(error){
     if(error instanceof TypeError){const safe=new Error('画像を取得できませんでした。接続・サイトの認証・配信元へのアクセス許可を確認してください。');safe.bytesReceived=error.bytesReceived??received;throw safe;}
-    try{error.bytesReceived=Math.max(error.bytesReceived||0,received);}catch{}
-    throw error;
+    throw withReceivedBytes(error,received,'処理に失敗しました。');
   }finally{
     finished=true;
     // A native ArrayBuffer read has no cancellation API. Its lease remains

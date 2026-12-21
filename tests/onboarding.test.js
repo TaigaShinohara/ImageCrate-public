@@ -86,3 +86,17 @@ test('onboarding state persists the page, the answer and the completed version',
   storage.setItem(ONBOARDING_STORAGE_KEY, JSON.stringify({ version: ONBOARDING_VERSION - 1, currentPage: 1, completed: true }));
   assert.equal(shouldAutoShowOnboarding({ storage, webdriver: false }), true, 're-shows when the version changes');
 });
+
+test('blocked localStorage getter keeps onboarding usable without persistence', () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  try {
+    Object.defineProperty(globalThis, 'localStorage', {configurable:true, get() { throw new DOMException('blocked', 'SecurityError'); }});
+    const state = loadOnboardingState();
+    assert.equal(state.completed, false);
+    saveOnboardingState({...state, completed:true});
+    assert.equal(shouldAutoShowOnboarding({webdriver:false, search:''}), true);
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else delete globalThis.localStorage;
+  }
+});

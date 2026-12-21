@@ -95,3 +95,18 @@ test('unknown file output consumes its full allowance, while failed-before-write
   const sourceUnknown=settleTransferAttempt(budget,{attemptId:'one',outcome:'unknown',outputUnknown:false});
   assert.equal(sourceUnknown.consumedBytes,10);assert.equal(sourceUnknown.outputBytes,0);
 });
+
+test('restored attempt records must be valid before another reservation', () => {
+  const budget = createTransferBudget({now:100});
+  for (const invalid of [{attempts:{bad:null}}, {logicalAttempts:{image:'1'}}, {logicalAttempts:{image:-1}}]) {
+    assert.throws(() => reserve({...budget,...invalid}), {code:'invalid-budget'});
+  }
+});
+
+test('settlement rejects inconsistent restored reservations without refunding bytes', () => {
+  const budget = reserve(createTransferBudget({now:100}));
+  for (const invalid of [{reservedBytes:0}, {reservedOutputBytes:0},
+    {attempts:{a1:{...budget.attempts.a1, maxBytes:undefined}}}]) {
+    assert.throws(() => settleTransferAttempt({...budget,...invalid}, {attemptId:'a1',bytesReceived:2}), {code:'invalid-budget'});
+  }
+});

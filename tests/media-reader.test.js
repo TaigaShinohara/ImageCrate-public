@@ -121,3 +121,11 @@ test('null fetch responses and rejection reasons produce a readable error with b
     });
   }
 });
+
+test('immutable authorization failures retain observed and accepted byte counts separately', async () => {
+  const cause = Object.freeze(Object.assign(new Error('limit'), {code:'byte-limit'}));
+  await assert.rejects(readMediaBlob('https://images.test/a', {
+    fetchImpl:async () => new Response(new Uint8Array(7), {headers:{'content-type':'image/png'}}),
+    onBytes() { throw cause; },
+  }), error => error.cause === cause && error.code === 'byte-limit' && error.bytesReceived === 7 && error.acceptedBytes === 0);
+});

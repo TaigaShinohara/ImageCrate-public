@@ -1,5 +1,23 @@
 import {MEDIA_LIMITS, ResourceLimitError} from './media-limits.js';
 
+// A stream or native writer can reject with a frozen exception or any JS
+// value. Preserve the observed charge even when the rejection is immutable.
+/** @param {unknown} cause @param {number} observed @param {string} fallback @param {number} [accepted] */
+export function withReceivedBytes(cause, observed, fallback, accepted) {
+  const prior = cause && typeof cause === 'object' && 'bytesReceived' in cause ? cause.bytesReceived : 0;
+  const bytesReceived = typeof prior === 'number' && Number.isSafeInteger(prior) ? Math.max(prior, observed) : observed;
+  const counts = accepted === undefined ? {bytesReceived} : {bytesReceived, acceptedBytes:accepted};
+  if (cause && typeof cause === 'object') {
+    try { return Object.assign(cause, counts); } catch {}
+  }
+  // Conversion replaces network TypeErrors with a local message.
+  const ErrorType = cause instanceof TypeError ? TypeError : Error;
+  const wrapped = new ErrorType(cause instanceof Error ? cause.message : fallback, {cause});
+  if (cause instanceof Error) wrapped.name = cause.name;
+  if (cause && typeof cause === 'object' && 'code' in cause) Object.assign(wrapped, {code:cause.code});
+  return Object.assign(wrapped, counts);
+}
+
 function abortReason(signal) {
   return signal.reason instanceof Error ? signal.reason : new DOMException('保存を停止しました。', 'AbortError');
 }
@@ -89,11 +107,7 @@ export async function openMediaReader(url, options = {}) {
     try { reader?.releaseLock(); } catch {}
   };
   const dispose = () => { if (!finished) cancel(); if (ownsOperation) operation.dispose(); };
-  const decorate = error => {
-    error ??= new Error('画像データを読み込めませんでした。');
-    try { error.bytesReceived = observed; error.acceptedBytes = received; } catch {}
-    return error;
-  };
+  const decorate = error => withReceivedBytes(error, observed, '画像データを読み込めませんでした。', received);
   try {
     operation.check(); operation.touch();
     const fetching = Promise.resolve(fetchImpl(url, {credentials:options.credentials === 'omit' ? 'omit' : 'include', referrerPolicy:'no-referrer',
