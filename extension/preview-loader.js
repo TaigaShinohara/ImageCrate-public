@@ -6,9 +6,11 @@ import {decodeStaticImage,imageResourceCoordinator} from './image-decoder.js';
 
 const MIB=1024*1024;
 export const PREVIEW_LIMITS=Object.freeze({maxBytes:8*MIB,maxPixels:24_000_000,maxDimension:8192,timeoutMs:20000,queueEntries:64,cacheEntries:64,encodedCache:16*MIB,displayBytes:32*MIB,totalBytes:256*MIB});
+/** @param {AbortSignal} [signal] */
 const abortError=signal=>signal?.reason instanceof Error?signal.reason:new DOMException('プレビューを停止しました。','AbortError');
 const unique=()=>globalThis.crypto?.randomUUID?.()??`${Date.now()}-${Math.random()}`;
 const permissionError=()=>Object.assign(new Error('画像の配信元へのアクセス許可が必要です。'),{code:'PREVIEW_PERMISSION_REQUIRED'});
+/** @param {string} pattern @param {PreviewHost} host */
 const matchesHost=(pattern,host)=>{
   if(pattern==='<all_urls>')return true;
   const match=/^(https?|\*):\/\/([^/]+)\/.*$/.exec(pattern);
@@ -17,6 +19,7 @@ const matchesHost=(pattern,host)=>{
   return (match[1]==='*'||`${match[1]}:`===url.protocol)&&(hostname==='*'||hostname===url.hostname
     ||hostname.startsWith('*.')&&(url.hostname===hostname.slice(2)||url.hostname.endsWith(hostname.slice(1))));
 };
+/** @param {string} value @returns {PreviewHost} */
 export function previewHost(value){
   if(typeof value!=='string'||value.length>131072)throw new Error('画像の取得先を確認できません。');
   if(/^data:/i.test(value)){if(!allowedURL(value,'images'))throw new Error('この埋め込み画像のプレビューには対応していません。');return {key:'data:embedded',label:t('ページに埋め込まれた画像'),pattern:null,isEmbedded:true};}
@@ -27,8 +30,11 @@ export function previewHost(value){
 // Shared by managed source transfers and previews. Fulfillment establishes
 // ownership before the cancellable wait checks its deadline; a late ledger
 // result can therefore never orphan a fetch slot or authorize a late request.
+/** @param {MediaOperation} operation @param {string} ownerId */
 export async function acquireMediaFetchLease(operation,ownerId,{coordinator=imageResourceCoordinator()}={}){
-  let owned,claimed=false,finished=false;
+  /** @type {Lease|null|undefined} */
+  let owned;
+  let claimed=false,finished=false;
   const releaseOwned=()=>{
     if(!owned)return Promise.resolve();const lease=owned;owned=null;
     try{return Promise.resolve(lease.release());}catch(error){return Promise.reject(error);}
@@ -41,9 +47,11 @@ export async function acquireMediaFetchLease(operation,ownerId,{coordinator=imag
       catch(error){void releaseOwned().catch(()=>{});throw error;}
       return lease;
     });
-    await operation.wait(acquiring);operation.check();
-    const lease=owned;let releasing;
+    const lease=await operation.wait(acquiring);operation.check();
+    /** @type {Promise<void>|undefined} */
+    let releasing;
     const result=Object.freeze({id:lease.id,owner:lease.owner,
+      /** @param {Promise<unknown>} [resourcesSettled] */
       release(resourcesSettled){
         // An original writer can reject its UI result while native write/abort
         // still owns source chunks. Every release call shares that first tail.
@@ -55,6 +63,7 @@ export async function acquireMediaFetchLease(operation,ownerId,{coordinator=imag
     finished=true;if(!claimed)void releaseOwned().catch(()=>{});
   }
 }
+/** @param {PreviewOptions} [options] */
 export function createPreviewController({ownerId=`preview-${unique()}`,permissions=globalThis.chrome?.permissions,
   sourceAccess=async()=>false,
   // Previews start without a click, so page-chosen URLs on other sites must not
@@ -64,9 +73,33 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
   coordinator=imageResourceCoordinator(),onInvalidate=()=>{},createObjectURL=blob=>URL.createObjectURL(blob),revokeObjectURL=url=>URL.revokeObjectURL(url)
 }={}){
   let generation=0,permissionRevision=0,disposed=false,active=0,checking=0,totalBytes=0,cacheEncoded=0,cacheDisplay=0;
-  const hosts=new Map(),sourceBlocked=new Set(),unavailable=new Map(),requestingHosts=new Set(),epochs=new Map(),queue=[],running=new Set(),cache=new Map(),failures=new Map(),pending=new Map(),lingeringResources=new Set();
+  /** @type {PreviewJob[]} */
+  const queue=[];
+  /** @type {Map<string,PreviewHost>} */
+  const hosts=new Map();
+  /** @type {Set<string>} */
+  const sourceBlocked=new Set();
+  /** @type {Map<string,string>} */
+  const unavailable=new Map();
+  /** @type {Set<string>} */
+  const requestingHosts=new Set();
+  /** @type {Map<string,number>} */
+  const epochs=new Map();
+  /** @type {Set<PreviewJob>} */
+  const running=new Set();
+  /** @type {Map<string,PreviewEntry>} */
+  const cache=new Map();
+  /** @type {Map<string,{host:string,error:unknown}>} */
+  const failures=new Map();
+  /** @type {Map<string,PreviewJob>} */
+  const pending=new Map();
+  /** @type {Set<Promise<unknown>>} */
+  const lingeringResources=new Set();
+  /** @param {string} host */
   const hasUnavailable=host=>{for(const value of unavailable.values())if(value===host)return true;return false;};
+  /** @param {PreviewHost} host */
   const trackHost=host=>{if(!hosts.has(host.key)&&hosts.size>=128)throw new Error('プレビュー配信元の数が上限に達しました。');hosts.set(host.key,host);};
+  /** @param {string} url @param {PreviewHost} host */
   const hasAccess=async(url,host)=>{
     if(host.isEmbedded)return true;
     let revision=permissionRevision;
@@ -77,14 +110,20 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
     while(revision!==permissionRevision){revision=permissionRevision;if(await contains())return true;}
     return false;
   };
+  /** @param {string} key */
   const hostEpoch=key=>epochs.get(key)??0;
+  /** @param {PreviewJob} job */
   const forgetJob=job=>{if(pending.get(job.key)===job)pending.delete(job.key);};
+  /** @param {PreviewJob} job */
   const current=job=>!disposed&&job.generation===generation&&job.epoch===hostEpoch(job.host.key)&&!job.controller.signal.aborted;
+  /** @param {string} host */
   const notify=host=>{try{onInvalidate(host);}catch{}};
+  /** @param {unknown} promise */
   const cleanup=promise=>{
     const pending=Promise.resolve(promise).catch(()=>{});lingeringResources.add(pending);
     pending.then(()=>lingeringResources.delete(pending));return pending;
   };
+  /** @param {PreviewEntry} entry */
   const dropEntry=entry=>{
     if(entry.dropped)return;entry.dropped=true;cache.delete(entry.key);cacheEncoded-=entry.encodedBytes;cacheDisplay-=entry.displayBytes;
     if(entry.url){revokeObjectURL(entry.url);entry.url='';}entry.source=null;entry.output=null;entry.result=null;entry.metadata=null;
@@ -99,10 +138,12 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
     }
     if(cacheEncoded+encoded>PREVIEW_LIMITS.encodedCache||cacheDisplay+display>PREVIEW_LIMITS.displayBytes||cache.size+entries>PREVIEW_LIMITS.cacheEntries)throw new Error('表示中の画像が上限に達しました。画像を閉じてください。');
   };
+  /** @param {PreviewEntry} entry */
   const handle=entry=>{
-    if(entry.dropped)throw new DOMException('古いプレビューです。','AbortError');if(!entry.url)entry.url=createObjectURL(entry.output);entry.refs++;cache.delete(entry.key);cache.set(entry.key,entry);let released=false;
+    if(entry.dropped||!entry.output||!entry.metadata||!entry.result)throw new DOMException('古いプレビューです。','AbortError');if(!entry.url)entry.url=createObjectURL(entry.output);entry.refs++;cache.delete(entry.key);cache.set(entry.key,entry);let released=false;
     return {url:entry.url,width:entry.metadata.width,height:entry.metadata.height,detectedFormat:entry.metadata.format,displayWidth:entry.result.displayWidth,displayHeight:entry.result.displayHeight,release(){if(released)return;released=true;entry.refs=Math.max(0,entry.refs-1);if(!entry.refs&&entry.url){revokeObjectURL(entry.url);entry.url='';}}};
   };
+  /** @param {string} key */
   const invalidateHost=(key)=>{
     epochs.set(key,hostEpoch(key)+1);
     for(const job of [...queue,...running])if(job.host.key===key){
@@ -113,6 +154,7 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
     for(const [keyValue,value]of failures)if(value.host===key)failures.delete(keyValue);
     notify(key);
   };
+  /** @param {PreviewJob} job */
   const verify=async job=>{
     if(!current(job))throw abortError(job.controller.signal);
     if(job.host.isEmbedded)return;
@@ -121,9 +163,19 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
     }
     if(!current(job))throw abortError(job.controller.signal);
   };
+  /** @param {PreviewJob} job */
   async function execute(job){
     const operation=createMediaOperation({signal:job.controller.signal,deadline:job.deadline,timeoutMs:PREVIEW_LIMITS.timeoutMs,idleTimeoutMs:PREVIEW_LIMITS.timeoutMs});
-    const reservations=[];let source,result,sourceLease,inspection,inspectionSettled=true,decoding,decodeSettled=true,finished=false,chargedBytes=0,fetchGrant;
+    /** @type {Lease[]} */
+    const reservations=[];
+    /** @type {Promise<Lease>|undefined} */
+    let fetchGrant;
+    /** @type {Decoded|null|undefined} */
+    let result;
+    /** @type {Lease|undefined} */
+    let sourceLease;
+    let source,inspection,inspectionSettled=true,decoding,decodeSettled=true,finished=false,chargedBytes=0;
+    /** @param {Amounts} amounts */
     const acquire=amounts=>{
       const acquiring=coordinator.reserve(ownerId,amounts).then(async lease=>{
         if(operation.signal.aborted){await cleanup(lease.release());throw abortError(operation.signal);}
@@ -162,7 +214,7 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
         catch(error){result=null;if(output?.release)void cleanup(output.release());throw error;}
       });
       decoding.finally(()=>{decodeSettled=true;}).catch(()=>{});
-      await operation.wait(decoding);
+      result=await operation.wait(decoding);
       await operation.wait(verify(job));operation.check();
       if(!(result?.blob instanceof Blob)||result.blob.type!=='image/png'||!result.blob.size||result.blob.size>maxOutputBytes||result.width!==metadata.width||result.height!==metadata.height||!Number.isSafeInteger(result.displayWidth)||!Number.isSafeInteger(result.displayHeight)||result.displayWidth<1||result.displayHeight<1||result.displayWidth>max||result.displayHeight>max)throw new Error('プレビューの出力を確認できません。');
       const encodedBytes=source.size+result.blob.size,displayBytes=result.displayWidth*result.displayHeight*4;
@@ -174,7 +226,7 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
       cache.set(job.key,entry);cacheEncoded+=encodedBytes;cacheDisplay+=displayBytes;
       reservations.pop();return entry;
     } catch(error) {
-      if(Number.isSafeInteger(error?.bytesReceived)&&error.bytesReceived>chargedBytes)totalBytes=Math.min(Number.MAX_SAFE_INTEGER,totalBytes+error.bytesReceived-chargedBytes);
+      if(error && typeof error==='object' && 'bytesReceived' in error && typeof error.bytesReceived==='number' && Number.isSafeInteger(error.bytesReceived)&&error.bytesReceived>chargedBytes)totalBytes=Math.min(Number.MAX_SAFE_INTEGER,totalBytes+error.bytesReceived-chargedBytes);
       // Safari does not extend activeTab to fetches from this page, so a
       // source-page image fails until its host is granted. Offer that grant.
       if(error instanceof TypeError&&error.message==='Load failed'&&!job.host.isEmbedded&&current(job)
@@ -191,23 +243,25 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
       if(fetchGrant)job.slotReleased=cleanup(fetchGrant.then(lease=>lease.release()));
       void cleanup(Promise.allSettled(immediate.map(reservation=>reservation.release())));
       if(sourceLease){
+        const ownedSource=sourceLease;
         const tails=[...(inspection&&!inspectionSettled?[inspection]:[]),...(decoding&&!decodeSettled?[decoding]:[])];
         if(tails.length){
           // ArrayBuffer inspection and a codec's ledger acquisition may remain
           // unsettled after UI cancellation. Their actual source ownership is
           // retained until both promises finish, including late output cleanup.
-          void cleanup(Promise.allSettled(tails).then(()=>sourceLease.release()));
+          void cleanup(Promise.allSettled(tails).then(()=>ownedSource.release()));
         }else void cleanup(sourceLease.release());
       }
     }
   }
   const pump=()=>{
     while(active<2&&queue.length){
-      const job=queue.shift();if(!current(job)){forgetJob(job);job.completed=true;job.reject(abortError(job.controller.signal));continue;}
+      const job=queue.shift();if(!job)break;if(!current(job)){forgetJob(job);job.completed=true;job.reject(abortError(job.controller.signal));continue;}
       active++;running.add(job);
-      execute(job).then(entry=>{job.completed=true;job.resolve(entry);},error=>{job.completed=true;if(current(job)){if(failures.size>=64)failures.delete(failures.keys().next().value);failures.set(job.key,{host:job.host.key,error});}job.reject(error);}).finally(()=>{running.delete(job);forgetJob(job);Promise.resolve(job.slotReleased).then(()=>{active--;pump();});});
+      execute(job).then(entry=>{job.completed=true;job.resolve(entry);},error=>{job.completed=true;if(current(job)){if(failures.size>=64)failures.delete(failures.keys().next().value ?? "");failures.set(job.key,{host:job.host.key,error});}job.reject(error);}).finally(()=>{running.delete(job);forgetJob(job);Promise.resolve(job.slotReleased).then(()=>{active--;pump();});});
     }
   };
+  /** @param {PreviewJob} job */
   const cancelUnused=job=>{
     if(job.consumers||job.completed)return;
     job.controller.abort(new DOMException('表示する画像がなくなりました。','AbortError'));
@@ -215,6 +269,7 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
     const index=queue.indexOf(job);
     if(index>=0){queue.splice(index,1);job.completed=true;job.reject(abortError(job.controller.signal));pump();}
   };
+  /** @param {chrome.permissions.Permissions} removed */
   const permissionRemoved=removed=>{
     if(!removed?.origins?.length)return;
     // Stop and clear display/cache synchronously with the removal event. A
@@ -222,12 +277,13 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
     // output visible and a queued operation eligible to start. Conservatively
     // invalidate every tracked host, including automatically loaded previews.
     // Every new load rechecks Chrome access; no app consent is persisted.
-    for(const key of hosts.keys()){
+    for(const [key,host] of hosts){
       if(key==='data:embedded')continue;
-      if(removed.origins.some(pattern=>matchesHost(pattern,hosts.get(key))))sourceBlocked.add(key);
+      if(removed.origins.some(pattern=>matchesHost(pattern,host)))sourceBlocked.add(key);
       invalidateHost(key);
     }
   };
+  /** @param {chrome.permissions.Permissions} added */
   const permissionAdded=added=>{
     if(!added?.origins?.length)return;
     permissionRevision++;
@@ -246,6 +302,7 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
   permissions?.onAdded?.addListener(permissionAdded);
   const controller={
     // Only unavailable hosts need a real click to request Chrome permission.
+    /** @param {string} value */
     grantHost(value){
       if(disposed)return Promise.reject(new DOMException('作業ページを閉じました。','AbortError'));
       let host;try{host=previewHost(value);}catch(error){return Promise.reject(error);}
@@ -261,11 +318,13 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
         sourceBlocked.delete(host.key);controller.retry(value);return true;
       }).finally(()=>requestingHosts.delete(host.key));
     },
+    /** @param {string} value */
     retry(value){
       const host=previewHost(value);
       for(const [key,error]of failures)if(error.host===host.key)failures.delete(key);
       return true;
     },
+    /** @param {string} url @param {{kind?:string,signal?:AbortSignal}} [options] */
     load(url,{kind='thumbnail',signal}={}){
       if(disposed)return Promise.reject(new DOMException('作業ページを閉じました。','AbortError'));
       let host;try{host=previewHost(url);}catch(error){return Promise.reject(error);}
@@ -273,7 +332,8 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
       if(signal?.aborted)return Promise.reject(abortError(signal));
       if(!['thumbnail','viewer'].includes(kind))return Promise.reject(new Error('プレビュー種別が不正です。'));
       const key=`${generation}:${hostEpoch(host.key)}:${kind}:${url}`;
-      if(failures.has(key))return Promise.reject(failures.get(key).error);
+      const failure=failures.get(key);
+      if(failure)return Promise.reject(failure.error);
       // Permission is also checked for cache hits, and again before execution.
       if(checking>=PREVIEW_LIMITS.queueEntries)return Promise.reject(new Error('プレビューの待機数が上限に達しました。'));
       checking++;const permissionOperation=createMediaOperation({signal,timeoutMs:PREVIEW_LIMITS.timeoutMs});
@@ -281,7 +341,7 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
       return permissionCheck.then(allowed=>{
         // A missing grant is a normal UI state. Invalidating here would notify
         // the gallery, load again, and repeat forever for an unavailable host.
-        if(!allowed){if(unavailable.size>=1000)unavailable.delete(unavailable.keys().next().value);unavailable.set(url,host.key);throw permissionError();}
+        if(!allowed){if(unavailable.size>=1000)unavailable.delete(unavailable.keys().next().value ?? "");unavailable.set(url,host.key);throw permissionError();}
         if(disposed||key!==`${generation}:${hostEpoch(host.key)}:${kind}:${url}`)throw new DOMException('古いプレビューです。','AbortError');
         unavailable.delete(url);
         if(signal?.aborted)throw abortError(signal);
@@ -289,10 +349,19 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
         let job=pending.get(key);
         if(!job){
           if(queue.length+running.size>=PREVIEW_LIMITS.queueEntries)throw new Error('プレビューの待機数が上限に達しました。');
-          const controller=new AbortController();job={key,url,host,kind,generation,deadline:permissionOperation.deadline,epoch:hostEpoch(host.key),controller,consumers:0,completed:false};
-          job.promise=new Promise((resolve,reject)=>{job.resolve=resolve;job.reject=reject;});pending.set(key,job);queue.push(job);
+          const controller=new AbortController();
+          /** @type {PreviewJob['resolve']} */
+          let accept;
+          /** @type {PreviewJob['reject']} */
+          let refuse;
+          /** @type {Promise<PreviewEntry>} */
+          const promise=new Promise((resolve,reject)=>{accept=resolve;refuse=reject;});
+          job={key,url,host,kind,generation,deadline:permissionOperation.deadline,epoch:hostEpoch(host.key),
+            controller,consumers:0,completed:false,promise,resolve:entry=>accept(entry),reject:error=>refuse(error)};
+          pending.set(key,job);queue.push(job);
         }
         job.consumers++;
+        /** @type {Promise<ReturnType<typeof handle>>} */
         const waiting=new Promise((resolve,reject)=>{
           let settled=false;
           const detach=()=>{job.consumers=Math.max(0,job.consumers-1);signal?.removeEventListener('abort',stop);};
@@ -301,15 +370,16 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
           job.promise.then(entry=>{
             if(settled)return;if(signal?.aborted)return stop();settled=true;detach();
             try{resolve(handle(entry));}catch(error){reject(error);}
-          },error=>{if(settled)return;settled=true;detach();reject(error);});
+          },/** @param {unknown} error */ error=>{if(settled)return;settled=true;detach();reject(error);});
         });
         pump();return waiting;
       });
     },
+    /** @param {string} value */
     revokeHost(value){let key;try{key=previewHost(value).key;}catch{return;}invalidateHost(key);},
     invalidate(){
       generation++;for(const job of [...queue,...running])job.controller.abort(new DOMException('表示対象が変わりました。','AbortError'));
-      while(queue.length){const job=queue.shift();forgetJob(job);job.completed=true;job.reject(abortError(job.controller.signal));}
+      while(queue.length){const job=queue.shift();if(!job)break;forgetJob(job);job.completed=true;job.reject(abortError(job.controller.signal));}
       for(const entry of [...cache.values()])dropEntry(entry);failures.clear();
     },
     async drain(){

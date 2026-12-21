@@ -130,8 +130,9 @@ Node.js 22以上:
 npm test
 npm run check
 npm run package
-# ブラウザテストのみ開発依存が必要
+# 型検査とブラウザテストには開発依存が必要
 npm ci
+npm run typecheck
 npm run test:browser
 npm run test:ux
 npm run test:security

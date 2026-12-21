@@ -3,19 +3,23 @@ export const SESSION_BYTE_LIMIT = 8 * 1024 * 1024;
 export const CANDIDATE_BYTE_LIMIT = 6 * 1024 * 1024;
 export const SELECTION_LIMIT = 500;
 const encoder = new TextEncoder();
+/** @param {unknown} value */
 export const serializedBytes = value => encoder.encode(JSON.stringify(value)).byteLength;
 export const defaultUI = () => ({view:'all',query:'',width:0,maxWidth:0,height:0,maxHeight:0,type:'',excludeAdLike:false,onlySelected:false,scrollY:0,focusAnchor:'',saveScope:'selection',failedBatchId:null});
 // Display metadata is not the requested path or Chrome's ownership evidence.
 // Keep the actual basename/suffix, never the local directory it came from.
+/** @param {unknown} value */
 export function actualFilenameBasename(value) {
-  return typeof value === 'string' ? value.split(/[\\/]/).pop().slice(0,2048) : '';
+  return typeof value === 'string' ? value.split(/[\\/]/).pop()?.slice(0,2048) || '' : '';
 }
 // Null slots in restored arrays carry no record. Keep all real entries,
 // including unresolved writes and their ownership information.
+/** @param {unknown} value */
 const present = value => value != null;
+/** @param {SessionInput} input */
 export function minimizeSessionPrivacy(input) {
   const state={...input};
-  for (const field of ['jobs','history']) if (Array.isArray(input[field])) {
+  for (const field of /** @type {const} */ (['jobs','history'])) if (Array.isArray(input[field])) {
     state[field]=input[field].filter(present).map(job=>{
       const next={...job};
       if (Object.hasOwn(job,'actualFilename')) {
@@ -30,15 +34,17 @@ export function minimizeSessionPrivacy(input) {
   if (state.closed) { delete state.url;delete state.title; }
   return state;
 }
+/** @param {SessionInput} input */
 export function needsSessionPrivacyMigration(input) {
   return Boolean(input.closed && (Object.hasOwn(input,'url') || Object.hasOwn(input,'title')))
-    || ['jobs','history'].some(field=>Array.isArray(input[field]) && input[field].some(job=>
+    || /** @type {const} */ (['jobs','history']).some(field=>Array.isArray(input[field]) && input[field].some(job=>
       job == null || Object.hasOwn(job,'actualFilename') && (!actualFilenameBasename(job.actualFilename) || job.actualFilename!==actualFilenameBasename(job.actualFilename))));
 }
+/** @param {SessionInput} input @returns {Session} */
 export function sessionDefaults(input) {
   input=minimizeSessionPrivacy(input);
-  const state = {...input,revision:Number.isSafeInteger(input.revision) ? input.revision : 0,
-    selectionRevision:Number.isSafeInteger(input.selectionRevision) ? input.selectionRevision : 0,
+  const state = {...input,revision:Number.isSafeInteger(input.revision) ? input.revision ?? 0 : 0,
+    selectionRevision:Number.isSafeInteger(input.selectionRevision) ? input.selectionRevision ?? 0 : 0,
     items:(input.items || []).filter(present),selectedItems:(input.selectedItems || []).filter(present),
     selectedURLs:[...new Set((input.selectedURLs || []).filter(present))],
     notices:(input.notices || []).filter(present),
@@ -57,39 +63,46 @@ export function sessionDefaults(input) {
   }
   return state;
 }
+/** @param {Session} state */
 export function selectableItems(state) {
   return [...new Map([...(state.selectedItems || []),...(state.items || [])].map(item=>[item.url,item])).values()];
 }
+/**
+ * @param {Session} state
+ * @param {Partial<UI>&{selectedURLs?:string[]}} [patch]
+ * @param {number} [baseRevision]
+ */
 export function applyUIPatch(state, patch = {}, baseRevision) {
   if (patch == null) throw new Error('未対応の操作です。');
   const next = sessionDefaults(state);
   if (Object.hasOwn(patch,'selectedURLs')) {
     if (!Array.isArray(patch.selectedURLs) || patch.selectedURLs.some(url=>typeof url !== 'string')) throw new Error('選択情報が正しくありません。');
-    if (Number.isSafeInteger(baseRevision) && baseRevision < next.selectionRevision) throw new Error('選択が更新されました。最新の状態でもう一度選択してください。');
+    if (baseRevision !== undefined && Number.isSafeInteger(baseRevision) && baseRevision < next.selectionRevision) throw new Error('選択が更新されました。最新の状態でもう一度選択してください。');
     const selected = [...new Set(patch.selectedURLs)];
     if (selected.length > SELECTION_LIMIT) throw new Error('選択できる画像は500件までです。選択を減らしてからもう一度操作してください。');
     const records = new Map(selectableItems(next).map(item=>[item.url,item]));
     if (selected.some(url=>!records.has(url))) throw new Error('選択した画像が見つかりません。最新の候補を確認してください。');
     next.selectedURLs = selected;
     const itemUrls = new Set(next.items.map(item=>item.url));
-    next.selectedItems = selected.filter(url=>!itemUrls.has(url)).map(url=>records.get(url));
+    next.selectedItems = selected.filter(url=>!itemUrls.has(url)).flatMap(url=>records.get(url) ?? []);
     next.selectionRevision = next.revision + 1;
   }
   const ui = {...next.ui};
-  if (['all','selected','added'].includes(patch.view)) ui.view = patch.view;
+  if (patch.view && ['all','selected','added'].includes(patch.view)) ui.view = patch.view;
   if (typeof patch.query === 'string') ui.query = patch.query.slice(0,500);
   if (typeof patch.type === 'string') ui.type = patch.type.slice(0,30);
-  for (const key of ['width','height','maxWidth','maxHeight']) if (Number.isFinite(Number(patch[key])) && Object.hasOwn(patch,key)) ui[key] = Math.max(0,Math.min(100000,Math.floor(Number(patch[key]))));
-  for (const key of ['onlySelected','filtersOpen','helpOpen','excludeAdLike']) if (typeof patch[key] === 'boolean') ui[key] = patch[key];
-  if (Number.isFinite(patch.scrollY)) ui.scrollY = Math.max(0,Math.min(1e9,patch.scrollY));
+  for (const key of /** @type {const} */ (['width','height','maxWidth','maxHeight'])) if (Number.isFinite(Number(patch[key])) && Object.hasOwn(patch,key)) ui[key] = Math.max(0,Math.min(100000,Math.floor(Number(patch[key]))));
+  for (const key of /** @type {const} */ (['onlySelected','filtersOpen','helpOpen','excludeAdLike'])) if (typeof patch[key] === 'boolean') ui[key] = patch[key];
+  if (patch.scrollY !== undefined && Number.isFinite(patch.scrollY)) ui.scrollY = Math.max(0,Math.min(1e9,patch.scrollY));
   if (typeof patch.focusAnchor === 'string') ui.focusAnchor = patch.focusAnchor.slice(0,131072);
-  if (['selection','failed'].includes(patch.saveScope)) ui.saveScope=patch.saveScope;
+  if (patch.saveScope && ['selection','failed'].includes(patch.saveScope)) ui.saveScope=patch.saveScope;
   if (patch.failedBatchId === null || typeof patch.failedBatchId === 'string' && patch.failedBatchId.length <= 100) ui.failedBatchId=patch.failedBatchId;
   if (ui.saveScope === 'failed' && (ui.failedBatchId !== next.batch?.id || !next.jobs.some(job=>job.status === 'interrupted'))) throw new Error('中断した保存処理が変更されました。最新の保存結果を確認してください。');
   if (ui.saveScope === 'selection') ui.failedBatchId=null;
   next.ui = ui;
   return next;
 }
+/** @param {Session} state */
 export function applyJobCompletions(state) {
   const completed = new Set();
   for (const job of state.jobs || []) {
@@ -102,6 +115,7 @@ export function applyJobCompletions(state) {
   }
   return state;
 }
+/** @param {Session} state @param {Session[]} sessions */
 export function assertSessionBudget(state, sessions) {
   const current = sessions.filter(other=>other.id !== state.id).concat(state);
   // Reserve two MiB for selection, jobs and UI across the four workspaces.

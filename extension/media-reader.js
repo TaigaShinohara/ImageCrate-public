@@ -1,3 +1,4 @@
+/// <reference path="../types/media.d.ts" />
 import {MEDIA_LIMITS, ResourceLimitError} from './media-limits.js';
 
 // A stream or native writer can reject with a frozen exception or any JS
@@ -18,25 +19,31 @@ export function withReceivedBytes(cause, observed, fallback, accepted) {
   return Object.assign(wrapped, counts);
 }
 
+/** @param {AbortSignal} signal */
 function abortReason(signal) {
   return signal.reason instanceof Error ? signal.reason : new DOMException('保存を停止しました。', 'AbortError');
 }
+/** @param {number|undefined} value @param {number} fallback */
 function positive(value, fallback) {
-  return Number.isFinite(value) && value > 0 ? value : fallback;
+  return value !== undefined && Number.isFinite(value) && value > 0 ? value : fallback;
 }
+/** @param {unknown} promise */
 function forget(promise) { Promise.resolve(promise).catch(() => {}); }
 
 // Create this before requesting a queue/lock. Sharing the operation keeps that
 // wait, fetch, reading and writing inside the same absolute deadline.
+/** @param {TimingOptions} [options] */
 export function createMediaOperation({signal, deadline, timeoutMs = MEDIA_LIMITS.original.timeoutMs,
   idleTimeoutMs = MEDIA_LIMITS.idleTimeoutMs, now = Date.now} = {}) {
   const controller = new AbortController();
   let lastTime=now(),idleDeadline=Infinity;
-  const absoluteDeadline = Math.min(Number.isFinite(deadline) ? deadline : Infinity,
+  const absoluteDeadline = Math.min(deadline !== undefined && Number.isFinite(deadline) ? deadline : Infinity,
     lastTime + positive(timeoutMs, MEDIA_LIMITS.original.timeoutMs));
-  let absoluteTimer; let idleTimer; let disposed = false;
+  let absoluteTimer;
+  /** @type {number|undefined} */
+  let idleTimer; let disposed = false;
   const timeout = () => controller.abort(new DOMException('処理の制限時間を超えました。', 'TimeoutError'));
-  const stopped = () => controller.abort(signal.reason);
+  const stopped = () => controller.abort(signal?.reason);
   const idleTimeout=()=>controller.abort(new DOMException(
     `${Math.ceil(positive(idleTimeoutMs,MEDIA_LIMITS.idleTimeoutMs)/1000)}秒間処理が進みませんでした。接続や保存先を確認してください。`,'TimeoutError'));
   if (signal?.aborted) stopped(); else signal?.addEventListener('abort', stopped, {once:true});
@@ -54,6 +61,7 @@ export function createMediaOperation({signal, deadline, timeoutMs = MEDIA_LIMITS
     idleDeadline=lastTime+idleDuration;idleTimer=setTimeout(idleTimeout,idleDuration);
   };
   absoluteTimer = setTimeout(timeout, Math.max(0, absoluteDeadline - now()));
+  /** @template Generic @param {Generic} promise @returns {Promise<Awaited<Generic>>} */
   const wait = promise => {
     // Attach both handlers even when already aborted, including late native
     // results. The underlying operation may not support cancellation.
@@ -71,6 +79,7 @@ export function createMediaOperation({signal, deadline, timeoutMs = MEDIA_LIMITS
     });
   };
   return {signal:controller.signal, deadline:absoluteDeadline, check, wait, touch,
+    /** @param {unknown} [reason] */
     abort(reason) { controller.abort(reason); },
     dispose() {
       if (disposed) return; disposed = true;
@@ -81,6 +90,7 @@ export function createMediaOperation({signal, deadline, timeoutMs = MEDIA_LIMITS
 
 // Content-Length only allows an early refusal. A missing, false, compressed or
 // understated length never bypasses observed expanded-body chunk accounting.
+/** @param {Response} response */
 export function mediaContentLength(response) {
   const encoding = response.headers.get('content-encoding');
   const raw = response.headers.get('content-length') || '';
@@ -89,24 +99,28 @@ export function mediaContentLength(response) {
   return Number.isSafeInteger(length) ? length : 0;
 }
 
+/** @param {string} url @param {ReadOptions} [options] */
 export async function openMediaReader(url, options = {}) {
   const {fetchImpl = fetch, onProgress, onBytes} = options;
   const maxBytes = Math.floor(positive(options.maxBytes, MEDIA_LIMITS.original.maxBytes));
   const maxEmptyChunks = Math.floor(positive(options.maxEmptyChunks, 64));
   const operation = options.operation || createMediaOperation(options);
   const ownsOperation = !options.operation;
+  /** @type {ReadableStreamDefaultReader<Uint8Array<ArrayBuffer>>|undefined} */
   let reader; let received = 0; let observed = 0; let finished = false; let cancelled = false;
   let totalBytes = 0;
+  /** @param {unknown} [reason] */
   const cancel = reason => {
     if (cancelled) return; cancelled = true;
     try {
       if (reader) forget(Promise.resolve(reader.cancel(reason)).then(() => {
-        try { reader.releaseLock(); } catch {}
-      }, () => { try { reader.releaseLock(); } catch {} }));
+        try { reader?.releaseLock(); } catch {}
+      }, () => { try { reader?.releaseLock(); } catch {} }));
     } catch {}
     try { reader?.releaseLock(); } catch {}
   };
   const dispose = () => { if (!finished) cancel(); if (ownsOperation) operation.dispose(); };
+  /** @param {unknown} error */
   const decorate = error => withReceivedBytes(error, observed, '画像データを読み込めませんでした。', received);
   try {
     operation.check(); operation.touch();
@@ -127,23 +141,24 @@ export async function openMediaReader(url, options = {}) {
       throw new Error('画像ではない応答が返されました。サイトの認証・制限を確認してください。');
     }
     if (!response.body?.getReader) throw new Error('画像データを読み込めませんでした。');
-    reader = response.body.getReader();
+    const stream = reader = response.body.getReader();
     totalBytes = mediaContentLength(response);
     if (totalBytes > maxBytes) throw new ResourceLimitError('画像データが容量の上限を超えています。', 'byte-limit');
     operation.touch();
     return {mime, totalBytes, operation,
       get bytesReceived() { return received; }, get observedBytes() { return observed; },
+      /** @returns {Promise<ReadableStreamReadResult<Uint8Array<ArrayBuffer>>>} */
       async read() {
         try {
           if (finished) return {done:true, value:undefined};
           let emptyChunks = 0;
           while (true) {
             operation.check();
-            const chunk = await operation.wait(reader.read());
+            const chunk = await operation.wait(stream.read());
             if (!chunk) throw new Error('画像データを読み込めませんでした。');
             if (chunk.done) {
               finished = true;
-              try { reader.releaseLock(); } catch {}
+              try { reader?.releaseLock(); } catch {}
               return {done:true, value:undefined};
             }
             const value = chunk.value;
@@ -170,6 +185,7 @@ export async function openMediaReader(url, options = {}) {
 
 // Only preview/conversion use this bounded accumulator. Original files stream
 // directly to disk and never pass through an all-original Blob.
+/** @param {string} url @param {ReadOptions} [options] */
 export async function readMediaBlob(url, options = {}) {
   const source = await openMediaReader(url, options);
   const chunks = [];

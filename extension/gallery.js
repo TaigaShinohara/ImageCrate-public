@@ -1,14 +1,19 @@
+/// <reference path="../types/ui.d.ts" />
+/// <reference path="../types/workspace-elements.d.ts" />
 import {fileLabel, extensionOf, matchesImage, publicError, isDetectedImageFormat} from './utils.js';
 import {previewHost} from './preview-loader.js';
 import {t, locale, lacksDownloads} from './i18n.js';
 
-const $=id=>document.getElementById(id);
+/** @template {keyof WorkspaceElements} K @param {K} id */
+const $ = id => /** @type {WorkspaceElements[K]} */ (document.getElementById(id));
+/** @template {keyof HTMLElementTagNameMap} K @param {K} tag @param {string} [cls] @param {string} [text] */
 const node=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
+/** @param {string} name */
 function icon(name) {
   const svg=typeof document.createElementNS==='function'
     ? document.createElementNS('http://www.w3.org/2000/svg','svg')
     : document.createElement('svg');
-  if(svg.classList)svg.classList.add('icon');else svg.className='icon';
+  if(svg.classList)svg.classList.add('icon');else svg.setAttribute?.('class','icon');
   svg.setAttribute?.('aria-hidden','true');
   const use=typeof document.createElementNS==='function'
     ? document.createElementNS('http://www.w3.org/2000/svg','use')
@@ -17,6 +22,7 @@ function icon(name) {
   svg.append?.(use);
   return svg;
 }
+/** @param {string} url */
 function isAdBeaconOrTracker(url) {
   if (typeof url !== 'string' || !url) return false;
   try {
@@ -45,10 +51,12 @@ function isAdBeaconOrTracker(url) {
   }
 }
 
+/** @param {Session} state */
 export function candidateCatalog(state) {
   if (!state) return [];
   return [...new Map([...(state.selectedItems || []),...(state.items || [])].map(item=>[item.url,item])).values()];
 }
+/** @param {Candidate} item @param {Partial<UI>} filters */
 export function candidateMatches(item,filters,sourceURL='') {
   const known=item.dimensionSource==='decoded' || item.dimensionSource==='measured';
   if (known && (
@@ -87,7 +95,9 @@ export function candidateMatches(item,filters,sourceURL='') {
   }
   return true;
 }
+/** @param {Candidate[]} items */
 export function representativeCandidates(items) {
+  /** @type {Map<string,Candidate>} */
   const groups=new Map();
   for(const item of items) {
     const key=item.groupId || item.url;
@@ -97,10 +107,28 @@ export function representativeCandidates(items) {
 }
 
 export class Gallery {
+  /** @param {GalleryOptions} options */
   constructor({getState,getSelected,onSelect,onView,onMeasure,onRender,onError,status,previews}) {
-    Object.assign(this,{getState,getSelected,onSelect,onView,onMeasure,onRender,onError,status,previews});
-    this.visible=[];this.measured=new Map();this.mode='all';this.lastURL='';this.viewerURLs=[];this.viewerIndex=0;
-    this.previewBindings=new Set();this.bindingsByContainer=new WeakMap();this.previewSequence=0;this.cards=new Map();
+    this.getState=getState;
+    this.getSelected=getSelected;
+    this.onSelect=onSelect;
+    this.onView=onView;
+    this.onMeasure=onMeasure;
+    this.onRender=onRender;
+    this.onError=onError;
+    this.status=status;
+    this.previews=previews;
+    /** @type {Candidate[]} */
+    this.visible=[];this.measured=new Map();this.mode='all';this.lastURL='';
+    /** @type {string[]} */
+    this.viewerURLs=[];this.viewerIndex=0;
+    /** @type {Set<PreviewBinding>} */
+    this.previewBindings=new Set();
+    /** @type {WeakMap<Element,PreviewBinding>} */
+    this.bindingsByContainer=new WeakMap();
+    this.previewSequence=0;
+    /** @type {Map<string,ReturnType<Gallery['buildCard']> & {signature:string}>} */
+    this.cards=new Map();
     this.permissionURLs=new Map();this.permissionRows=new Map();this.permissionRequests=new Set();this.permissionMessages=new Map();
     this.previewObserver=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
       for(const entry of entries){const binding=this.bindingsByContainer.get(entry.target);if(!binding||!this.previewBindings.has(binding))continue;
@@ -120,7 +148,7 @@ export class Gallery {
       const actual=$('preview-stage').classList.toggle('actual-size');
       $('preview-zoom').textContent=actual?t('全体を表示'):t('プレビューを等倍で表示');$('preview-zoom').setAttribute('aria-pressed',String(actual));
     });
-    $('preview-select').addEventListener('change',()=>this.select(this.viewerURL,$('preview-select').checked));
+    $('preview-select').addEventListener('change',()=>this.viewerURL && this.select(this.viewerURL,$('preview-select').checked));
     $('image-preview').addEventListener('keydown',event=>{
       if(event.target instanceof HTMLInputElement)return;
       if(event.key==='ArrowLeft' && this.viewerIndex>0){event.preventDefault();this.showViewer(this.viewerURLs[this.viewerIndex-1]);}
@@ -130,16 +158,18 @@ export class Gallery {
     $('return-gallery').addEventListener('click',()=>this.restoreFocus(this.lastURL));
     $('skip-save').addEventListener('click',event=>{event.preventDefault();this.focusSave();});
   }
+  /** @param {Partial<UI>} ui */
   restore(ui={}) {
-    this.mode=['all','selected','added'].includes(ui.view)?ui.view:ui.onlySelected?'selected':'all';
-    for(const id of ['query','width','height','maxWidth','maxHeight','type']) {
+    this.mode=ui.view&&['all','selected','added'].includes(ui.view)?ui.view:ui.onlySelected?'selected':'all';
+    for(const id of /** @type {const} */ (['query','width','height','maxWidth','maxHeight','type'])) {
       const el=$(id==='maxWidth'?'max-width':id==='maxHeight'?'max-height':id);
-      if(el&&ui[id]!==undefined)el.value=ui[id];
+      if(el&&ui[id]!==undefined)el.value=String(ui[id]);
     }
-    if($('width-range')&&ui.width!==undefined)$('width-range').value=ui.width;
-    if($('max-width-range')&&ui.maxWidth!==undefined)$('max-width-range').value=ui.maxWidth;
-    if($('height-range')&&ui.height!==undefined)$('height-range').value=ui.height;
-    if($('max-height-range')&&ui.maxHeight!==undefined)$('max-height-range').value=ui.maxHeight;
+    for (const [id, value] of Object.entries({'width-range':ui.width, 'height-range':ui.height,
+      'max-width-range':ui.maxWidth, 'max-height-range':ui.maxHeight})) {
+      const slider = document.getElementById(id);
+      if (slider && 'value' in slider && value !== undefined) slider.value = String(value);
+    }
     $('exclude-ad-like').checked=ui.excludeAdLike===true;
     if(ui.filtersOpen)$('filters').open=true;if(ui.helpOpen)$('help').open=true;
     this.lastURL=ui.focusAnchor || '';
@@ -154,12 +184,17 @@ export class Gallery {
       excludeAdLike:$('exclude-ad-like').checked,
       scrollY:window.scrollY,focusAnchor:this.lastURL,filtersOpen:$('filters').open,helpOpen:$('help').open};
   }
+  /** @param {string} mode */
   setMode(mode) {if(!this.getState())return;this.mode=mode;this.render();this.onView(this.viewPatch());$('gallery-heading').focus();}
+  /** @param {Candidate} item @returns {Candidate} */
   effective(item) {return this.measured.has(item.url)?{...item,...this.measured.get(item.url),dimensionSource:'decoded'}:item;}
+  /** @param {Candidate} item */
   dimensions(item) {return item.dimensionSource==='decoded'||item.dimensionSource==='measured'?`${item.width} × ${item.height}`:t('寸法未確認');}
+  /** @param {string} url @param {HTMLImageElement} image */
   measure(url,image) {
     this.measureSource(url,image.naturalWidth,image.naturalHeight);
   }
+  /** @param {string} url @param {number} width @param {number} height @param {string} [detectedFormat] */
   measureSource(url,width,height,detectedFormat) {
     if(!Number.isFinite(width)||!Number.isFinite(height)||width<=0||height<=0)return;
     const previous=this.measured.get(url),format=isDetectedImageFormat(detectedFormat)?detectedFormat:previous?.detectedFormat;
@@ -171,7 +206,7 @@ export class Gallery {
       const entry=this.cards.get(url);
       if(entry&&entry.dims.textContent!==dimsText)entry.dims.textContent=dimsText;
     } else {
-      for(const meta of document.querySelectorAll('[data-dimensions]'))if(meta.dataset.dimensions===url)meta.textContent=dimsText;
+      for(const meta of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-dimensions]')))if(meta.dataset.dimensions===url)meta.textContent=dimsText;
     }
     const measuring=Number($('width').value)||Number($('max-width')?.value)||Number($('height').value)||Number($('max-height')?.value)||$('exclude-ad-like').checked;
     if(this.mode!=='selected' && measuring)$('measure-refresh').hidden=false;
@@ -180,15 +215,18 @@ export class Gallery {
       if(item)$('preview-meta').textContent=this.description(this.effective(item));
     }
   }
+  /** @param {PreviewBinding} binding */
   cancelPreview(binding){
     binding.generation++;binding.controller?.abort();binding.controller=null;binding.pending=false;
     binding.handle?.release();binding.handle=null;
     binding.container.replaceChildren(node('span','preview-error',this.waitingText(binding.host)));
     this.showPreviewConsent(binding,false);
   }
+  /** @param {PreviewHost|undefined} host */
   waitingText(host){
     return !host?t('この画像はプレビューに対応していません。'):this.previewsPaused?t('プレビューは一時停止中です。'):t('プレビューを読み込みます…');
   }
+  /** @param {PreviewBinding} binding @param {boolean} show */
   showPreviewConsent(binding,show){
     const jump=binding.kind==='thumbnail'&&binding.needsPermission;
     if(binding.button){
@@ -196,7 +234,7 @@ export class Gallery {
       binding.button.hidden=!show;binding.button.disabled=!binding.host||!this.previews||binding.requesting||binding.pending||this.previewsPaused||binding.needsPermission&&this.permissionRequests.has(binding.host.key);
       binding.button.children[0].textContent=!binding.host?t('プレビュー非対応'):binding.needsPermission?t('アクセスを許可して表示'):t('再試行');
       binding.button.setAttribute('aria-label',binding.host?t(binding.needsPermission?'{host} のプレビューへのアクセスを許可して表示':'{host} のプレビューを再試行',{host:binding.host.label}):t('この画像はプレビューできません'));
-      if(jump){
+      if(jump && binding.host){
         const row=this.permissionRows.get(binding.host.key);
         binding.button.children[0].textContent=t('許可範囲を確認');
         binding.button.title=binding.host.label;
@@ -233,7 +271,7 @@ export class Gallery {
         element.id=`preview-access-item-${++this.previewSequence}`;scope.id=`preview-access-scope-${this.previewSequence}`;message.setAttribute('role','status');
         scope.textContent=t('同じ配信元のプレビューも表示します。許可は全パス・全ポートが対象です。別サイトの画像はログイン状態を使わずに表示します。保存時は使うことがあります。');
         const button=node('button','secondary preview-access-grant');button.type='button';button.dataset.host=key;
-        button.append(icon('eye'),node('span',null,t('許可して画像を表示')));
+        button.append(icon('eye'),node('span','',t('許可して画像を表示')));
         button.setAttribute('aria-describedby',scope.id);info.append(source,scope,message);element.append(info,button);list.append(element);
         row={element,source,message,button};this.permissionRows.set(key,row);
         button.onblur=()=>{row.fromCard=null;};
@@ -249,7 +287,7 @@ export class Gallery {
           if(document.activeElement!==$('gallery-heading'))return;
           const target=allowed?fromCard?.querySelector('.image-select'):row.button;
           if(target?.isConnected&&!target.disabled){
-            target.focus({preventScroll:true});
+            /** @type {HTMLElement} */ (target).focus({preventScroll:true});
             target.scrollIntoView({block:'center'});
           }
         });
@@ -260,6 +298,7 @@ export class Gallery {
     }
     panel.hidden=this.previewsPaused||groups.size===0;
   }
+  /** @param {string} url @param {HTMLButtonElement} button */
   requestHostPreviews(url,button){
     const host=previewHost(url);if(this.previewsPaused||this.permissionRequests.has(host.key))return Promise.resolve(false);
     this.permissionRequests.add(host.key);this.permissionMessages.delete(host.key);
@@ -268,7 +307,7 @@ export class Gallery {
     if(document.activeElement===button){
       const target=button.closest('.card')?.querySelector('.image-select:not(:disabled)')
         ||(button.closest('#preview-stage')?(!$('preview-select').disabled?$('preview-select'):$('preview-close')):$('gallery-heading'));
-      target.focus({preventScroll:true});
+      /** @type {HTMLElement} */ (target).focus({preventScroll:true});
     }
     this.updatePermissionSummary();
     for(const binding of this.previewBindings)if(binding.host?.key===host.key)this.showPreviewConsent(binding,!binding.handle&&!binding.pending);
@@ -287,9 +326,11 @@ export class Gallery {
         for(const binding of this.previewBindings)if(binding.host?.key===host.key)this.showPreviewConsent(binding,!binding.handle&&!binding.pending);
       });
   }
+  /** @param {string} [kind] */
   clearPreviews(kind){
     for(const binding of [...this.previewBindings])if(!kind || binding.kind===kind)this.dropPreview(binding);
   }
+  /** @param {PreviewBinding} binding */
   dropPreview(binding){
     this.cancelPreview(binding);this.previewObserver?.unobserve(binding.container);this.bindingsByContainer?.delete(binding.container);this.previewBindings.delete(binding);
   }
@@ -307,8 +348,17 @@ export class Gallery {
     this.previewsPaused=false;this.render({fresh:true});
     if($('image-preview').open&&this.viewerURL)this.showViewer(this.viewerURL);
   }
+  /**
+   * @param {Candidate} item
+   * @param {HTMLElement} container
+   * @param {string} kind
+   * @param {HTMLButtonElement} button
+   * @param {HTMLElement} details
+   */
   bindPreview(item,container,kind,button,details){
+    /** @type {PreviewHost|undefined} */
     let host;try{host=previewHost(item.url);}catch{}
+    /** @type {PreviewBinding} */
     const binding={item,container,kind,button,details,host,visible:kind==='viewer'||!this.previewObserver,generation:0,pending:false,requesting:false,needsPermission:false,handle:null,controller:null};
     this.previewBindings.add(binding);this.bindingsByContainer?.set(container,binding);container.replaceChildren(node('span','preview-error',this.waitingText(host)));
     if(button){
@@ -322,7 +372,7 @@ export class Gallery {
       this.showPreviewConsent(binding,!host);
       button.onclick=event=>{
         event.preventDefault();event.stopPropagation();
-        if(binding.needsPermission){
+        if(binding.needsPermission && host){
           if(kind==='viewer'){
             void this.requestHostPreviews(item.url,button).then(allowed=>{
               const message=this.permissionMessages.get(host.key);
@@ -346,7 +396,7 @@ export class Gallery {
         if(document.activeElement===button){
           const target=kind==='viewer'?(!$('preview-select').disabled?$('preview-select'):$('preview-close'))
             :button.closest('.card')?.querySelector('.image-select:not(:disabled), .preview-open:not(:disabled)')||$('gallery-heading');
-          target.focus({preventScroll:true});
+          /** @type {HTMLElement} */ (target).focus({preventScroll:true});
         }
         binding.requesting=true;button.disabled=true;
         container.replaceChildren(node('span','preview-error',binding.needsPermission?t('配信元の許可を確認しています…'):t('プレビューを読み込み中…')));
@@ -361,6 +411,7 @@ export class Gallery {
     else this.loadPreview(binding);
     return binding;
   }
+  /** @param {PreviewBinding} binding */
   loadPreview(binding){
     if(this.previewsPaused || !this.previews || !binding.host || !binding.visible || binding.pending || binding.handle)return;
     const generation=++binding.generation,controller=new AbortController();binding.controller=controller;binding.pending=true;
@@ -384,11 +435,14 @@ export class Gallery {
       this.updatePermissionSummary();this.showPreviewConsent(binding,true);
     }).finally(()=>{if(generation===binding.generation){binding.pending=false;this.showPreviewConsent(binding,!binding.handle);}});
   }
+  /** @param {string} url */
   item(url) {return candidateCatalog(this.getState()).find(i=>i.url===url);}
+  /** @param {Candidate} item */
   description(item) {
     const ext=extensionOf(item.url,'images');
     return `${this.dimensions(item)} · ${ext==='img'?t('形式不明'):ext.toUpperCase()}${item.descriptor?t(' · ページの指定 {descriptor}',{descriptor:item.descriptor}):''}`;
   }
+  /** @param {string} url @param {boolean} checked */
   async select(url,checked) {
     if(this.busy)return;
     const next=new Set(this.getSelected());checked?next.add(url):next.delete(url);
@@ -400,11 +454,11 @@ export class Gallery {
     const selected=this.getSelected();
     if(this.cards){
       for(const entry of this.cards.values()){
-        const checked=selected.has(entry.input.dataset.url);
+        const checked=selected.has(entry.input.dataset.url ?? '');
         if(entry.input.checked!==checked)entry.input.checked=checked;
       }
     } else {
-      for(const input of document.querySelectorAll('.image-select'))input.checked=selected.has(input.dataset.url);
+      for(const input of /** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('.image-select')))input.checked=selected.has(input.dataset.url ?? '');
     }
     if(this.viewerURL)$('preview-select').checked=selected.has(this.viewerURL);
     $('view-selected').textContent=t('選択済み {n}',{n:selected.size});
@@ -415,23 +469,25 @@ export class Gallery {
     if(this.cards){
       for(const entry of this.cards.values())if(entry.input.disabled!==busy)entry.input.disabled=busy;
     } else {
-      for(const input of document.querySelectorAll('.image-select'))input.disabled=busy;
+      for(const input of /** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('.image-select')))input.disabled=busy;
     }
     $('preview-select').disabled=busy;this.updatePermissionSummary();
   }
   focusSave() {($('save').disabled?$('save-heading'):$('save')).focus();}
+  /** @param {string} url */
   restoreFocus(url,role='select',index=0) {
-    const cards=[...document.querySelectorAll('#grid .card')];
+    const cards=[.../** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('#grid .card'))];
     const card=cards.find(e=>e.dataset.url===url) || cards[Math.min(Math.max(index,0),cards.length-1)];
     const target=card?.querySelector(`[data-gallery-role="${role}"]:not(:disabled)`)
       || card?.querySelector('.image-select:not(:disabled), button:not(:disabled)') || $('gallery-heading');
-    target.focus({preventScroll:true});target.scrollIntoView({block:'nearest'});
+    /** @type {HTMLElement} */ (target).focus({preventScroll:true});target.scrollIntoView({block:'nearest'});
   }
   restoreViewerFocus() {
-    if(this.returnTarget?.isConnected&&!this.returnTarget.disabled) {
+    if(this.returnTarget?.isConnected&&!('disabled' in this.returnTarget && this.returnTarget.disabled)) {
       this.returnTarget.focus({preventScroll:true});this.returnTarget.scrollIntoView({block:'nearest'});
-    } else this.restoreFocus(this.returnURL,'preview',this.returnIndex);
+    } else this.restoreFocus(this.returnURL ?? '','preview',this.returnIndex);
   }
+  /** @param {Candidate} item @param {number} variants */
   buildCard(item,variants) {
     const card=node('article','card');card.dataset.url=item.url;
     const label=node('label','card-select'),thumb=node('div','thumb'),imageLabel=node('label','thumbnail-image');
@@ -439,7 +495,7 @@ export class Gallery {
     input.dataset.galleryRole='select';
     input.addEventListener('focus',()=>{this.lastURL=item.url;});
     input.addEventListener('change',()=>this.select(item.url,input.checked));
-    const body=node('div','card-body'),name=node('strong','file-name',fileLabel(item.url));name.title=name.textContent;
+    const body=node('div','card-body'),name=node('strong','file-name',fileLabel(item.url));name.title=name.textContent || "";
     const meta=node('span','meta');
     const dims=node('span','');dims.dataset.dimensions=item.url;
     const ext=extensionOf(item.url,'images');meta.append(dims,node('span','file-type',ext==='img'?t('形式不明'):ext.toUpperCase()));
@@ -464,6 +520,13 @@ export class Gallery {
     const binding=this.bindPreview(item,imageLabel,'thumbnail',permission,details);
     return {card,label,imageLabel,input,meta,dims,status,binding};
   }
+  /**
+   * @param {ReturnType<Gallery['buildCard']>} entry
+   * @param {Candidate} item
+   * @param {number} index
+   * @param {Set<string>} selected
+   * @param {Map<string,Job>} jobByUrl
+   */
   updateCard(entry,item,index,selected,jobByUrl) {
     const {label,imageLabel,input,meta,dims,status}=entry;
     const checked=selected.has(item.url);
@@ -485,8 +548,8 @@ export class Gallery {
   }
   render({fresh=false}={}) {
     if(fresh){this.clearPreviews('thumbnail');this.cards.clear();}
-    const state=this.getState(),selected=this.getSelected(),active=document.activeElement;
-    const oldCard=active?.closest('#grid .card'),oldURL=oldCard?.dataset.url,oldRole=active?.dataset.galleryRole;
+    const state=this.getState(),selected=this.getSelected(),active=/** @type {HTMLElement|null} */ (document.activeElement);
+    const oldCard=/** @type {HTMLElement|null|undefined} */ (active?.closest('#grid .card')),oldURL=oldCard?.dataset.url,oldRole=active?.dataset.galleryRole;
     const oldIndex=oldURL?this.visible.findIndex(item=>item.url===oldURL):-1;
     const filters={query:$('query').value,width:Number($('width').value)||0,maxWidth:Number($('max-width')?.value)||0,height:Number($('height').value)||0,maxHeight:Number($('max-height')?.value)||0,type:$('type').value,excludeAdLike:$('exclude-ad-like').checked};
     const all=candidateCatalog(state).map(i=>this.effective(i));
@@ -522,11 +585,12 @@ export class Gallery {
     for(const job of state.history || [])if(!jobByUrl.has(job.url))jobByUrl.set(job.url,job);
     // Cards that stay on screen keep their nodes and loaded previews, so a
     // filter change costs only the cards it adds or removes.
+    /** @type {typeof this.cards} */
     const kept=new Map();
     const cards=this.visible.map((item,index)=>{
       const variants=variantCounts.get(item.groupId)||0,signature=`${item.alt||''}\0${variants}`;
       let entry=this.cards.get(item.url);
-      if(entry&&(entry.signature!==signature||!this.previewBindings.has(entry.binding)))entry=null;
+      if(entry&&(entry.signature!==signature||!this.previewBindings.has(entry.binding)))entry=undefined;
       if(!entry)entry={...this.buildCard(item,variants),signature};
       this.updateCard(entry,item,index,selected,jobByUrl);
       kept.set(item.url,entry);
@@ -552,7 +616,7 @@ export class Gallery {
     }
     this.sync();
     if(oldURL)this.restoreFocus(oldURL,oldRole,oldIndex);
-    else if(active===$('measure-refresh')&&active.hidden)$('gallery-heading').focus();
+    else if(active===$('measure-refresh')&&$('measure-refresh').hidden)$('gallery-heading').focus();
     this.onRender?.(this.visible);
   }
   setupViewerGestures() {
@@ -594,17 +658,19 @@ export class Gallery {
       }
     }, {passive:true});
   }
+  /** @param {string} url @param {Element|null} [origin] */
   openViewer(url,origin=document.activeElement) {
     this.returnURL=url;this.viewerURLs=this.visible.map(i=>i.url);
     this.returnIndex=this.viewerURLs.indexOf(url);
-    this.returnTarget=origin?.matches('.preview-open')?origin:null;
+    this.returnTarget=origin?.matches('.preview-open')?/** @type {HTMLButtonElement} */ (origin):null;
     if(!this.viewerURLs.includes(url))this.viewerURLs.push(url);
     $('preview-stage').classList.remove('actual-size');$('preview-zoom').textContent=t('プレビューを等倍で表示');$('preview-zoom').setAttribute('aria-pressed','false');
     this.showViewer(url);$('image-preview').showModal();
   }
+  /** @param {string} url */
   showViewer(url) {
     const raw=this.item(url);if(!raw)return;
-    const active=document.activeElement,variantFocus=active?.closest('#preview-variants button')?.dataset.url;
+    const active=/** @type {HTMLElement|null} */ (document.activeElement),variantFocus=/** @type {HTMLButtonElement|null|undefined} */ (active?.closest('#preview-variants button'))?.dataset.url;
     const item=this.effective(raw);this.viewerURL=url;
     const at=this.viewerURLs.indexOf(url);if(at>=0)this.viewerIndex=at;
     $('preview-title').textContent=(item.alt||'').trim() || fileLabel(url);
@@ -620,9 +686,9 @@ export class Gallery {
       const b=node('button','secondary',`${fileLabel(variant.url)} · ${this.description(this.effective(variant))}`);b.type='button';b.dataset.url=variant.url;b.setAttribute('aria-pressed',String(variant.url===url));b.onclick=()=>this.showViewer(variant.url);$('preview-variants').append(b);
     }
     if(variantFocus) {
-      const target=[...$('preview-variants').children].find(button=>button.dataset.url===variantFocus);
+      const target=[.../** @type {HTMLCollectionOf<HTMLButtonElement>} */ ($('preview-variants').children)].find(button=>button.dataset.url===variantFocus);
       (target||$('preview-close')).focus({preventScroll:true});
-    } else if((active===$('preview-next')||active===$('preview-prev'))&&active.disabled) {
+    } else if((active===$('preview-next')||active===$('preview-prev'))&&'disabled' in active&&active.disabled) {
       const other=active===$('preview-next')?$('preview-prev'):$('preview-next');
       (other.disabled?$('preview-close'):other).focus({preventScroll:true});
     }

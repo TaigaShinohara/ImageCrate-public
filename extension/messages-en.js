@@ -1,4 +1,5 @@
 // English for the Japanese source strings. tests/i18n.test.js checks coverage.
+/** @type {Readonly<Record<string,string>>} */
 export const EN = Object.freeze({
   "オフ": "off",
   "オン": "on",

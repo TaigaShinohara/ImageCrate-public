@@ -8,6 +8,7 @@ export const MAX_OUTPUT_BYTES=MEDIA_LIMITS.converter.maxOutputBytes;
 export const MAX_PIXELS=MEDIA_LIMITS.converter.maxPixels;
 export const MAX_DIMENSION=MEDIA_LIMITS.converter.maxDimension;
 const MIME={jpg:'image/jpeg',png:'image/png',webp:'image/webp'};
+/** @param {unknown} promise */
 const forget=promise=>{try{Promise.resolve(promise).catch(()=>{});}catch{}};
 // Safari's canvas silently returns PNG for a WebP request, so ask the encoder.
 export async function canEncodeWebP(environment=globalThis){
@@ -16,7 +17,9 @@ export async function canEncodeWebP(environment=globalThis){
     return (await canvas.convertToBlob({type:'image/webp'})).type==='image/webp';
   }catch{return false;}
 }
+/** @param {number|undefined} width @param {number|undefined} height */
 function checkDimensions(width,height,required=false){
+  width ??= 0; height ??= 0;
   if(width>MAX_DIMENSION||height>MAX_DIMENSION||width>0&&height>0&&width*height>MAX_PIXELS)throw new Error('変換できる画像は2400万画素以下、縦横それぞれ16384px以下です。元の形式で保存してください。');
   if(required&&(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<=0||height<=0))throw new Error('画像の寸法を読み取れませんでした。元の形式で保存してください。');
 }
@@ -24,13 +27,19 @@ function checkDimensions(width,height,required=false){
 // The result owns its encoded-output lease until the caller finishes its file
 // write or Chrome reports the Blob download terminal. Never decode the original
 // Blob into a page Image element, including SVG and animation fallback paths.
+/**
+ * @param {string} url
+ * @param {string} format
+ * @param {ConvertOptions} [options]
+ * @returns {Promise<Converted>}
+ */
 export async function convertImage(url,format,{
   signal,onProgress,onBytes,knownWidth,knownHeight,fetchImpl=fetch,operation,deadline,
   maxInputBytes=MAX_SOURCE_BYTES,maxOutputBytes=MAX_OUTPUT_BYTES,ownerId='conversion-'+crypto.randomUUID(),
   coordinator=imageResourceCoordinator(),inspectImpl=inspectImage,decodeImpl=decodeStaticImage
 }={}){
-  const mime=Object.hasOwn(MIME,format)?MIME[format]:null;
-  if(!mime)throw new Error('対応していない保存形式です。JPEG・PNG・WebPから選んでください。');
+  if(format!=='jpg' && format!=='png' && format!=='webp')throw new Error('対応していない保存形式です。JPEG・PNG・WebPから選んでください。');
+  const mime=MIME[format];
   checkDimensions(knownWidth,knownHeight);
   const inputLimit=Math.min(MAX_SOURCE_BYTES,Math.floor(maxInputBytes));
   const outputLimit=Math.min(MAX_OUTPUT_BYTES,Math.floor(maxOutputBytes));
@@ -38,7 +47,11 @@ export async function convertImage(url,format,{
   if(!Number.isSafeInteger(outputLimit)||outputLimit<1)throw new Error('変換画像の容量上限が不正です。');
   const ownOperation=!operation;
   operation??=createMediaOperation({signal,deadline,timeoutMs:MEDIA_LIMITS.converter.timeoutMs});
-  let sourceLease,inspection,inspectionPending=false,decoding,decodePending=false,result,transferred=false,finished=false,received=0;
+  /** @type {Lease|null|undefined} */
+  let sourceLease;
+  /** @type {Decoded|null|undefined} */
+  let result;
+  let inspection,inspectionPending=false,decoding,decodePending=false,transferred=false,finished=false,received=0;
   const releaseSource=()=>{if(sourceLease){const lease=sourceLease;sourceLease=null;forget(lease.release());}};
   try{
     operation.check();
@@ -50,7 +63,7 @@ export async function convertImage(url,format,{
       catch(error){releaseSource();throw error;}
       return lease;
     });
-    await operation.wait(acquiring);operation.check();
+    sourceLease=await operation.wait(acquiring);operation.check();
     const source=await readMediaBlob(url,{fetchImpl,operation,maxBytes:inputLimit,onProgress,onBytes:async progress=>{
       received=progress.bytesReceived;
       if(onBytes)await onBytes(progress);
@@ -72,7 +85,7 @@ export async function convertImage(url,format,{
       return output;
     });
     decoding.finally(()=>{decodePending=false;}).catch(()=>{});
-    await operation.wait(decoding);
+    result=await operation.wait(decoding);
     operation.check();
     if(!(result?.blob instanceof Blob)||result.blob.type!==mime||!result.blob.size||result.blob.size>outputLimit
       ||result.width!==metadata.width||result.height!==metadata.height)throw new Error('選んだ形式で画像を作成できませんでした。元の形式で保存できます。');
@@ -82,9 +95,9 @@ export async function convertImage(url,format,{
       resourceLease:{value:outputResult.resourceLease},
       releaseResources:{value:()=>{if(released)return;released=true;return outputResult.release?.();}}
     });
-    transferred=true;return output;
+    transferred=true;return /** @type {Converted} */ (output);
   }catch(error){
-    if(error instanceof TypeError){const safe=new Error('画像を取得できませんでした。接続・サイトの認証・配信元へのアクセス許可を確認してください。');safe.bytesReceived=error.bytesReceived??received;throw safe;}
+    if(error instanceof TypeError){const safe=new Error('画像を取得できませんでした。接続・サイトの認証・配信元へのアクセス許可を確認してください。');const bytesReceived='bytesReceived' in error && typeof error.bytesReceived==='number' ? error.bytesReceived : received;throw Object.assign(safe,{bytesReceived});}
     throw withReceivedBytes(error,received,'処理に失敗しました。');
   }finally{
     finished=true;

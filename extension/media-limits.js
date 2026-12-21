@@ -13,6 +13,7 @@ export const MEDIA_LIMITS = Object.freeze({
 });
 
 export class ResourceLimitError extends Error {
+  /** @param {string} message */
   constructor(message, code = 'resource-limit') {
     super(message); this.name = 'ResourceLimitError'; this.code = code;
   }

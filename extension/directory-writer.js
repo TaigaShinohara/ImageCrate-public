@@ -6,6 +6,7 @@ const encoder = new TextEncoder();
 const LOCK = 'imagecrate-directory-write';
 let writes = Promise.resolve();
 
+/** @param {string} value @param {number} limit */
 function bytePrefix(value, limit) {
   let result = '';
   let size = 0;
@@ -16,6 +17,7 @@ function bytePrefix(value, limit) {
   }
   return result;
 }
+/** @param {string} filename @param {number} index */
 function uniqueName(filename, index) {
   const dot = filename.lastIndexOf('.');
   const extension = dot > 0 && filename.length - dot <= 20 ? filename.slice(dot) : '';
@@ -23,13 +25,20 @@ function uniqueName(filename, index) {
   const suffix = index ? ` (${index})` : '';
   return `${bytePrefix(stem, 240 - encoder.encode(extension + suffix).length)}${suffix}${extension}`;
 }
+/**
+ * @param {FileSystemDirectoryHandle} directory
+ * @param {string} filename
+ * @param {MediaOperation} operation
+ * @param {FileIO} fileIO
+ */
 async function reserve(directory, filename, operation, fileIO) {
   for (let index = 0; index < 10000; index++) {
     operation.check();
     const name = uniqueName(filename, index);
     try { await fileIO(directory.getFileHandle(name), 'lookup'); }
     catch (error) {
-      if (error?.name === 'TypeMismatchError') continue;
+      if (!error || typeof error !== 'object' || !('name' in error)) throw error;
+      if (error.name === 'TypeMismatchError') continue;
       if (error?.name !== 'NotFoundError') throw error;
       operation.check();
       // The origin-wide Web Lock excludes other ImageCrate writers between
@@ -43,6 +52,11 @@ async function reserve(directory, filename, operation, fileIO) {
   }
   throw new Error('同名のファイルが多すぎます。別の保存フォルダ名を指定してください。');
 }
+/**
+ * @param {FileSystemDirectoryHandle} directory
+ * @param {string} name
+ * @param {FileSystemFileHandle} handle
+ */
 async function removeOwnEmptyFile(directory, name, handle) {
   try {
     const current = await directory.getFileHandle(name);
@@ -51,33 +65,48 @@ async function removeOwnEmptyFile(directory, name, handle) {
     }
   } catch { /* A failed cleanup must not hide the original error or remove another file. */ }
 }
+/** @param {unknown} error @param {FileEntry|undefined} entry @param {number} bytesReceived */
 function outcomeUnknown(error, entry, bytesReceived) {
   const result = new Error('書き込みの結果を確認できません。保存先を確認してから新しい保存を準備してください。', {cause:error});
-  result.name = 'WriteOutcomeUnknownError'; result.code = 'outcome-unknown'; result.outcomeUnknown = true;
-  result.filename = entry?.name || ''; result.bytesReceived = bytesReceived;
-  return result;
+  return Object.assign(result, {name:'WriteOutcomeUnknownError', code:'outcome-unknown',
+    outcomeUnknown:true, filename:entry?.name || '', bytesReceived});
 }
+/** @param {Promise<unknown>} promise @param {number} milliseconds @returns {Promise<void>} */
 function briefCleanup(promise, milliseconds) {
   return new Promise(resolve => {
     const timer = setTimeout(resolve, milliseconds);
     Promise.resolve(promise).then(() => { clearTimeout(timer); resolve(); }, () => { clearTimeout(timer); resolve(); });
   });
 }
+/**
+ * @param {FileSystemDirectoryHandle} directory
+ * @param {string} filename
+ * @param {string} url
+ * @param {WriteOptions&{operation:MediaOperation}} options
+ * @param {WriteContext} context
+ */
 async function transfer(directory, filename, url, options, context) {
   const {operation, onProgress, fetchImpl, authorize} = options;
+  /** @type {Set<{stage:string,promise?:Promise<unknown>}>} */
   const pendingIO = new Set();
-  let source; let writable; let entry; let committed = false; let uncertain = false;
+  let source;
+  /** @type {FileSystemWritableFileStream|undefined} */
+  let writable;
+  /** @type {FileEntry|undefined} */
+  let entry; let committed = false; let uncertain = false;
   let closeFulfilled = false;
-  const fileIO = (promise, stage) => {
+  /**
+   * @template T
+   * @param {Promise<T>} promise
+   * @param {string} stage
+   * @param {(value:T)=>Promise<void>} [onReady]
+   */
+  const fileIO = (promise, stage, onReady) => {
+    /** @type {{stage:string,promise?:Promise<T>}} */
     const pending = {stage};
     pendingIO.add(pending);
     pending.promise = Promise.resolve(promise).then(async value => {
-      if (stage === 'open') {
-        writable = value;
-        // createWritable itself can finish after our deadline. Its late stream
-        // must also be aborted under the retained ownership, never orphaned.
-        if (operation.signal.aborted) { try { await value.abort(); } catch {} }
-      }
+      if (onReady) await onReady(value);
       pendingIO.delete(pending); if (stage === 'close') closeFulfilled = true; return value;
     }, error => { pendingIO.delete(pending); throw error; });
     pending.promise.catch(() => {});
@@ -104,10 +133,15 @@ async function transfer(directory, filename, url, options, context) {
     const format = resolveImageFilename(filename, source.mime, prefix);
     entry = await reserve(directory, format.filename, operation, fileIO);
     operation.check();
-    writable = await fileIO(entry.handle.createWritable(), 'open');
+    const stream = await fileIO(entry.handle.createWritable(), 'open', async opened => {
+      // Take ownership even when the UI has already stopped waiting.
+      writable = opened;
+      if (operation.signal.aborted) { try { await opened.abort(); } catch {} }
+    });
+    /** @param {Uint8Array<ArrayBuffer>} value */
     const write = async value => {
       operation.check();
-      await fileIO(writable.write(value), 'write'); operation.touch();
+      await fileIO(stream.write(value), 'write'); operation.touch();
     };
     for (const value of pending) await write(value);
     pending.length = 0;
@@ -116,7 +150,7 @@ async function transfer(directory, filename, url, options, context) {
       if (!chunk.done) await write(chunk.value);
     }
     operation.check();
-    await fileIO(writable.close(), 'close');
+    await fileIO(stream.close(), 'close');
     committed = true;
     return {filename:entry.name, bytesReceived:source.bytesReceived, totalBytes:source.bytesReceived,
       formatKnown:format.known, mime:format.mime};
@@ -151,6 +185,12 @@ async function transfer(directory, filename, url, options, context) {
   }
 }
 
+/**
+ * @param {FileSystemDirectoryHandle} directory
+ * @param {string} filename
+ * @param {string} url
+ * @param {WriteOptions} [options]
+ */
 export async function writeImage(directory, filename, url, options = {}) {
   if (!directory?.getFileHandle || typeof filename !== 'string' || !filename
     || filename === '.' || filename === '..' || /[\x00-\x1f\x7f<>:"/\\|?*]/.test(filename)) {
@@ -158,20 +198,28 @@ export async function writeImage(directory, filename, url, options = {}) {
   }
   const operation = options.operation || createMediaOperation({...options,
     timeoutMs:options.timeoutMs ?? MEDIA_LIMITS.original.timeoutMs});
+  /** @type {WriteContext} */
   const context = {};
   let started = false;
-  let resolveResources;
+  let resolveResources = () => {};
+  /** @type {Promise<void>} */
   const resourcesSettled = new Promise(resolve => { resolveResources = resolve; });
-  let resolveResult; let rejectResult;
+  /** @type {(value:Awaited<ReturnType<typeof transfer>>)=>void} */
+  let resolveResult;
+  /** @type {(error:unknown)=>void} */
+  let rejectResult;
+  /** @type {Promise<Awaited<ReturnType<typeof transfer>>>} */
   const result = new Promise((resolve, reject) => { resolveResult = resolve; rejectResult = reject; });
+  /** @param {unknown} error */
   const fail = error => {
     // The caller can stop waiting promptly while retaining a converted Blob's
     // lease until the real writer/abort ownership has ended. This Promise is
     // local metadata and is never serialized into the session record.
     try { Object.defineProperty(error, 'resourcesSettled', {value:resourcesSettled, configurable:true}); }
     catch {
-      const wrapped = new Error(error?.message || '画像の書き込みに失敗しました。', {cause:error});
-      for (const key of ['name', 'code', 'outcomeUnknown', 'bytesReceived', 'filename']) if (error?.[key] !== undefined) wrapped[key] = error[key];
+      const details = error && typeof error === 'object' ? error : {};
+      const wrapped = new Error(('message' in details && String(details.message)) || '画像の書き込みに失敗しました。', {cause:error});
+      for (const key of ['name', 'code', 'outcomeUnknown', 'bytesReceived', 'filename']) if (key in details) Object.assign(wrapped, {[key]:Reflect.get(details,key)});
       Object.defineProperty(wrapped, 'resourcesSettled', {value:resourcesSettled}); error = wrapped;
     }
     rejectResult(error);
@@ -198,7 +246,7 @@ export async function writeImage(directory, filename, url, options = {}) {
   };
   let ownership;
   try {
-    if (globalThis.navigator?.locks?.request) {
+    if (typeof globalThis.navigator?.locks?.request === 'function') {
       ownership = navigator.locks.request(LOCK, {signal:operation.signal}, run);
     } else {
       // Supported Chrome uses Web Locks. The fallback also retains ownership
@@ -219,6 +267,12 @@ export async function writeImage(directory, filename, url, options = {}) {
   return result;
 }
 
+/**
+ * @param {FileSystemDirectoryHandle} directory
+ * @param {string} filename
+ * @param {Blob} blob
+ * @param {WriteOptions} [options]
+ */
 export function writeBlob(directory, filename, blob, options = {}) {
   if (!(blob instanceof Blob) || !blob.size) throw new Error('保存する画像データがありません。');
   // Conversion output accounting is distinct from source transfer accounting.

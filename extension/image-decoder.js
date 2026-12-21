@@ -3,10 +3,12 @@
 // workspace is explicitly cleaned up. We never expire live work by wall clock.
 const LEDGER_KEY='imagecrate.imageResources.v1';
 export const IMAGE_RESOURCE_LIMITS=Object.freeze({encodedBytes:128*1024*1024,pixels:64_000_000,encodedCache:32*1024*1024,displayBytes:64*1024*1024,fetches:4});
+/** @type {Readonly<Partial<Record<keyof typeof IMAGE_RESOURCE_LIMITS,number>>>} */
 const WORKSPACE_LIMITS=Object.freeze({encodedCache:16*1024*1024,displayBytes:32*1024*1024,fetches:2});
-const FIELDS=Object.keys(IMAGE_RESOURCE_LIMITS);
+const FIELDS=/** @type {(keyof typeof IMAGE_RESOURCE_LIMITS)[]} */ (Object.keys(IMAGE_RESOURCE_LIMITS));
 const OWNER_UUID='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const PRODUCTION_OWNER=new RegExp(`^(${OWNER_UUID}):${OWNER_UUID}:(?:preview|conversion)$`,'i');
+/** @param {string} owner */
 function workspaceScope(owner){
   // Production cleanup owners stay distinct per document/role. Only the known
   // session UUID : document UUID : preview|conversion shape shares a workspace
@@ -14,7 +16,14 @@ function workspaceScope(owner){
   const production=PRODUCTION_OWNER.exec(owner);
   return production?'workspace:'+production[1].toLowerCase():'owner:'+owner;
 }
+/** @param {AbortSignal} [signal] */
 const abortError=signal=>signal?.reason instanceof Error?signal.reason:new DOMException('画像処理を停止しました。','AbortError');
+/**
+ * @template Generic
+ * @param {Promise<Generic>} promise
+ * @param {AbortSignal} signal
+ * @returns {Promise<Generic>}
+ */
 function waitAbort(promise,signal){
   const pending=Promise.resolve(promise);pending.catch(()=>{});
   if(signal.aborted)return Promise.reject(abortError(signal));
@@ -26,10 +35,13 @@ function waitAbort(promise,signal){
 }
 const unique=()=>globalThis.crypto?.randomUUID?.()??`${Date.now()}-${Math.random()}`;
 export function createImageResourceCoordinator({storage=globalThis.chrome?.storage?.session,locks=globalThis.navigator?.locks}={}){
+  /** @template Generic @param {(ledger:ResourceLedger)=>Generic} change */
   const transact=async(change,{write=true}={})=>{
     if(!storage?.get||!storage?.set||!locks?.request)throw new Error('画像の共有リソース管理を利用できません。');
     return locks.request('imagecrate.imageResources.v1',{mode:'exclusive'},async()=>{
-      const result=await storage.get(LEDGER_KEY),ledger=result?.[LEDGER_KEY]??{};
+      /** @type {Pick<SessionStorageData,'imagecrate.imageResources.v1'>} */
+      const result=await storage.get(LEDGER_KEY);
+      const ledger=result?.[LEDGER_KEY]??{};
       if(!ledger||Array.isArray(ledger)||typeof ledger!=='object'||Object.keys(ledger).length>4096)throw new Error('画像リソース記録が不正です。');
       for(const record of Object.values(ledger)){
         if(!record||typeof record.owner!=='string'||FIELDS.some(key=>!Number.isSafeInteger(record[key]??0)||(record[key]??0)<0))throw new Error('画像リソース記録が不正です。');
@@ -40,9 +52,10 @@ export function createImageResourceCoordinator({storage=globalThis.chrome?.stora
     });
   };
   return {
+    /** @param {string} owner @param {Amounts} [amounts] */
     async reserve(owner,amounts={}){
       if(typeof owner!=='string'||!owner||owner.length>256)throw new Error('画像処理の所有者が不明です。');
-      for(const key of Object.keys(amounts))if(!FIELDS.includes(key)||!Number.isSafeInteger(amounts[key])||amounts[key]<0)throw new Error('画像リソース要求が不正です。');
+      for(const key of Object.keys(amounts))if(!Object.hasOwn(IMAGE_RESOURCE_LIMITS,key)||!Number.isSafeInteger(amounts[key])||amounts[key]<0)throw new Error('画像リソース要求が不正です。');
       const id=unique(),scope=workspaceScope(owner);await transact(ledger=>{
         const records=Object.values(ledger);
         if(Object.hasOwn(ledger,id)||records.length>=2048)throw new Error('画像の処理数が上限に達しました。');
@@ -63,20 +76,23 @@ export function createImageResourceCoordinator({storage=globalThis.chrome?.stora
         ledger[id]={owner,...amounts};
       });
       let released=false,held={...amounts},changing=0,operations=Promise.resolve();
+      /** @param {()=>Promise<void>} task */
       const mutate=task=>{
         changing++;const pending=operations.then(task);operations=pending.catch(()=>{});
         pending.then(()=>{changing--;},()=>{changing--;});return pending;
       };
-      return {id,owner,get amounts(){return Object.freeze({...held});},covers(expectedOwner,field,bytes){return !released&&!changing&&owner===expectedOwner&&(held[field]??0)>=bytes;},
+      return {id,owner,get amounts(){return Object.freeze({...held});},
+        /** @param {string} expectedOwner @param {string} field @param {number} bytes */ covers(expectedOwner,field,bytes){return !released&&!changing&&owner===expectedOwner&&(held[field]??0)>=bytes;},
+        /** @param {Amounts} next */
         shrink(next){
-          if(!next||Array.isArray(next)||typeof next!=='object'||Object.keys(next).some(key=>!FIELDS.includes(key)||!Number.isSafeInteger(next[key])||next[key]<0))return Promise.reject(new Error('画像リソースの縮小が不正です。'));
+          if(!next||Array.isArray(next)||typeof next!=='object'||Object.keys(next).some(key=>!Object.hasOwn(IMAGE_RESOURCE_LIMITS,key)||!Number.isSafeInteger(next[key])||next[key]<0))return Promise.reject(new Error('画像リソースの縮小が不正です。'));
           const target={...next};
           return mutate(async()=>{
             if(released)throw new Error('画像リソースの所有権が失効しました。');
             await transact(ledger=>{
               const current=ledger[id];
               if(!current||current.owner!==owner)throw new Error('画像リソースの所有権が失効しました。');
-              if(Object.keys(target).some(key=>target[key]>(current[key]??0)))throw new Error('画像リソースの縮小が不正です。');
+              if(FIELDS.some(key=>target[key]>(current[key]??0)))throw new Error('画像リソースの縮小が不正です。');
               ledger[id]={owner,...target};
             });held=target;
           });
@@ -88,21 +104,30 @@ export function createImageResourceCoordinator({storage=globalThis.chrome?.stora
         });}
       };
     },
+    /** @param {string} id @param {string} owner */
     releaseLease(id,owner){
       if(typeof id!=='string'||!id||id.length>256||typeof owner!=='string'||!owner||owner.length>256)return Promise.reject(new Error('画像リソースの所有者が不明です。'));
       return transact(ledger=>{if(!Object.hasOwn(ledger,id)||ledger[id].owner!==owner)return false;delete ledger[id];return true;});
     },
+    /** @param {string} owner */
     releaseOwner(owner){return transact(ledger=>{for(const [id,record]of Object.entries(ledger))if(record.owner===owner)delete ledger[id];});},
     snapshot(){return transact(ledger=>structuredClone(ledger),{write:false});}
   };
 }
+/** @type {Coordinator|undefined} */
 let sharedCoordinator;
 export const imageResourceCoordinator=()=>sharedCoordinator??=createImageResourceCoordinator();
+/**
+ * @template Generic
+ * @param {()=>Promise<Generic>} callback
+ * @param {{signal?:AbortSignal,locks?:LockManager}} [options]
+ */
 export async function withImageCodecLock(callback,{signal,locks=globalThis.navigator?.locks}={}){
   if(signal?.aborted)throw abortError(signal);
   if(!locks?.request)throw new Error('このブラウザは安全な画像処理に対応していません。');
   return locks.request('imagecrate.imageCodec.v1',{mode:'exclusive',...(signal?{signal}:{})},async()=>{if(signal?.aborted)throw abortError(signal);return callback();});
 }
+/** @param {Blob} blob @param {Metadata} metadata @param {DecodeOptions} [options] */
 export async function decodeStaticImage(blob,metadata,{
   format='png',maxDimension=16384,signal,deadline=Date.now()+20000,quality=0.92,ownerId=`codec-${unique()}`,
   maxInputBytes=32*1024*1024,maxOutputBytes=64*1024*1024,sourceMaxDimension=16384,sourceReservation,
@@ -116,7 +141,9 @@ export async function decodeStaticImage(blob,metadata,{
     if(!Number.isFinite(deadline)||Date.now()>=deadline){if(!controller.signal.aborted)controller.abort(new DOMException('画像処理の期限を超えました。','TimeoutError'));}
     if(controller.signal.aborted)throw abortError(controller.signal);
   };
-  let timer,reservation,transferred=false,finished=false;
+  /** @type {Lease|null|undefined} */
+  let reservation;
+  let timer,transferred=false,finished=false;
   const releaseReservation=()=>{if(reservation){const owned=reservation;reservation=null;void Promise.resolve(owned.release()).catch(()=>{});}};
   try {
     check();
@@ -140,12 +167,16 @@ export async function decodeStaticImage(blob,metadata,{
         return value;
       });
       await waitAbort(acquiring,controller.signal);check();
-      return new Promise((resolve,reject)=>{
-        let worker,settled=false;
+      /** @type {Promise<Rendered>} */
+      const rendering = new Promise((resolve,reject)=>{
+        /** @type {Worker|undefined} */
+        let worker;
+        let settled=false;
+        /** @param {unknown} error @param {Rendered} [result] */
         const finish=(error,result)=>{
           if(settled)return;settled=true;controller.signal.removeEventListener('abort',aborted);
           if(worker){worker.onmessage=null;worker.onerror=null;worker.onmessageerror=null;worker.terminate();}
-          error?reject(error):resolve(result);
+          if(error || !result) reject(error); else resolve(result);
         };
         const aborted=()=>finish(abortError(controller.signal));controller.signal.addEventListener('abort',aborted,{once:true});
         try {
@@ -166,8 +197,10 @@ export async function decodeStaticImage(blob,metadata,{
           check();
         } catch(error){finish(controller.signal.aborted?abortError(controller.signal):new Error('このブラウザは安全な画像処理に対応していません。'));}
       });
+      return rendering;
     },{signal:controller.signal,locks});
     check();
+    if (!reservation) throw abortError(controller.signal);
     await waitAbort(reservation.shrink({encodedBytes:result.blob.size}),controller.signal);
     check();
     const outputReservation=reservation;

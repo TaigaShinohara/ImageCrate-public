@@ -2,6 +2,7 @@ import {inspectImage} from './image-metadata.js';
 
 // A fresh dedicated worker owns one job and is terminated on every terminal
 // path by its caller. Original network Blobs never become HTMLImageElement src.
+/** @param {Blob} blob @param {Metadata} expected @param {EncodeOptions} [options] */
 export async function renderStaticImage(blob, expected, options={}, environment=globalThis) {
   const metadata=await inspectImage(blob,{maxBytes:options.maxInputBytes??32*1024*1024,maxPixels:24_000_000,maxDimension:options.sourceMaxDimension??16384});
   if(metadata.format!==expected?.format||metadata.width!==expected.width||metadata.height!==expected.height||metadata.frameCount!==expected.frameCount||metadata.decodedPixels!==expected.decodedPixels)throw new Error('画像metadataが一致しません。');
@@ -16,6 +17,7 @@ export async function renderStaticImage(blob, expected, options={}, environment=
     canvas=new environment.OffscreenCanvas(width,height);const context=canvas.getContext('2d');if(!context)throw new Error('画像処理を開始できません。');
     if(type==='image/jpeg'){context.fillStyle='#ffffff';context.fillRect(0,0,width,height);}
     if(metadata.format==='svg'){
+      if(!metadata.viewBox||!metadata.svgRects)throw new Error('画像metadataが一致しません。');
       const [x,y,w,h]=metadata.viewBox;context.scale(width/w,height/h);context.translate(-x,-y);
       for(const rect of metadata.svgRects){if(rect.fill==='none')continue;context.fillStyle=rect.fill;context.globalAlpha=rect.opacity;context.fillRect(rect.x,rect.y,rect.width,rect.height);}
       context.globalAlpha=1;

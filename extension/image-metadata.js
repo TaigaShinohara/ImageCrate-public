@@ -6,28 +6,39 @@ const MAX_FRAMES = 64;
 const MAX_FRAME_PIXELS = 64_000_000;
 const MAX_PROFILE_BYTES = 4 * 1024 * 1024;
 const MIME = {png:'image/png',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',bmp:'image/bmp',ico:'image/x-icon',svg:'image/svg+xml'};
+/** @param {string} message */
 const failure = message => new Error(`画像を安全に確認できません（${message}）。元の形式での保存を試せます。`);
+/** @param {unknown} value */
 function bytesOf(value) {
   if (value instanceof Uint8Array) return value;
   if (value instanceof ArrayBuffer) return new Uint8Array(value);
   if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer,value.byteOffset,value.byteLength);
   throw failure('画像データが不明です');
 }
+/** @param {unknown} value @param {ImageLimits} limits */
 function parser(value,limits) {
   const bytes=bytesOf(value), view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
   const maxBytes=limits.maxBytes??MAX_BYTES,maxPixels=limits.maxPixels??24_000_000,maxDimension=limits.maxDimension??8192;
   if (!Number.isSafeInteger(maxBytes)||maxBytes<=0||maxBytes>MAX_BYTES||!Number.isSafeInteger(maxPixels)||maxPixels<=0||maxPixels>24_000_000||!Number.isSafeInteger(maxDimension)||maxDimension<=0||maxDimension>16384||bytes.length===0||bytes.length>maxBytes) throw failure('ファイル容量の上限');
   let work=0,framePixels=0;
+  /** @param {number} offset @param {number} size */
   const need=(offset,size)=>{if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(size)||offset<0||size<0||offset+size>bytes.length)throw failure('短い・不整合なヘッダー');};
   const step=()=>{if(++work>MAX_PARTS)throw failure('ヘッダー数の上限');};
+  /** @param {number} o */
   const u16=(o,le=false)=>{need(o,2);return view.getUint16(o,le);};
+  /** @param {number} o */
   const u32=(o,le=false)=>{need(o,4);return view.getUint32(o,le);};
+  /** @param {number} o @param {string} s */
   const text=(o,s)=>{need(o,s.length);return [...s].every((c,i)=>bytes[o+i]===c.charCodeAt(0));};
+  /** @param {number} w @param {number} h */
   const dims=(w,h)=>{if(!Number.isSafeInteger(w)||!Number.isSafeInteger(h)||w<=0||h<=0||w>maxDimension||h>maxDimension||w*h>maxPixels)throw failure('寸法・画素数の上限');return {width:w,height:h};};
+  /** @param {number} w @param {number} h */
   const frame=(w,h)=>{dims(w,h);framePixels+=w*h;if(framePixels>MAX_FRAME_PIXELS)throw failure('合計フレーム画素数の上限');};
+  /** @param {keyof typeof MIME} format @param {number} w @param {number} h @param {ImageExtras} [extra] */
   const done=(format,w,h,extra={})=>{dims(w,h);const orientation=extra.orientation??1;return Object.freeze({format,mimeType:MIME[format],encodedWidth:w,encodedHeight:h,width:orientation>=5?h:w,height:orientation>=5?w:h,frameCount:1,decodedPixels:Math.max(w*h,framePixels),orientation,...extra});};
   return {bytes,view,need,step,u16,u32,text,dims,frame,done};
 }
+/** @param {ReturnType<typeof parser>} p @param {number} start @param {number} length */
 function exif(p,start,length) {
   const {need,u16,u32,bytes,step,dims}=p;need(start,length);
   const end=start+length;if(length<8)throw failure('EXIFヘッダー');
@@ -36,14 +47,14 @@ function exif(p,start,length) {
   let orientation=1,ifd=u32(start+4,le),visited=new Set(),directories=0;
   const pending=[ifd];
   while(pending.length){
-    ifd=pending.pop();if(!ifd)continue;
+    ifd=pending.pop() ?? 0;if(!ifd)continue;
     if(visited.has(ifd)||++directories>8)throw failure('EXIF参照の循環・上限');visited.add(ifd);
     const base=start+ifd;if(base<start+8||base+2>end)throw failure('EXIF参照');
     const count=u16(base,le);if(count>256||base+2+count*12+4>end)throw failure('EXIF項目数');
     let thumbnailOffset=0,thumbnailLength=0,embeddedWidth=0,embeddedHeight=0;
     for(let i=0;i<count;i++){
       step();const pos=base+2+i*12,tag=u16(pos,le),type=u16(pos+2,le),countValue=u32(pos+4,le);
-      const size=({1:1,2:1,3:2,4:4,5:8,6:1,7:1,8:2,9:4,10:8,11:4,12:8})[type];
+      const size=([0,1,1,2,4,8,1,1,2,4,8,4,8])[type];
       if(!size||countValue>65536)throw failure('EXIF項目');
       const lengthValue=size*countValue,at=lengthValue<=4?pos+8:start+u32(pos+8,le);
       if(at<start||at+lengthValue>end)throw failure('EXIF項目の範囲');
@@ -62,6 +73,7 @@ function exif(p,start,length) {
   }
   return orientation;
 }
+/** @param {ReturnType<typeof parser>} p @param {number} [start] @param {number} [length] */
 function png(p,start=0,length=p.bytes.length) {
   const {bytes,need,u32,text,step,dims,frame,done}=p;need(start,length);
   if(length<33||!text(start,'\x89PNG\r\n\x1a\n'))throw failure('PNG署名');
@@ -74,7 +86,8 @@ function png(p,start=0,length=p.bytes.length) {
     if(type==='IHDR'){
       if(width||size!==13)throw failure('PNG IHDR');width=u32(data);height=u32(data+4);dims(width,height);
       const depth=bytes[data+8],color=bytes[data+9];
-      if(!({0:[1,2,4,8,16],2:[8,16],3:[1,2,4,8],4:[8,16],6:[8,16]})[color]?.includes(depth)||bytes[data+10]||bytes[data+11]||bytes[data+12]>1)throw failure('PNG画素形式');
+      /** @type {Record<number,number[]>} */ const depths={0:[1,2,4,8,16],2:[8,16],3:[1,2,4,8],4:[8,16],6:[8,16]};
+      if(!depths[color]?.includes(depth)||bytes[data+10]||bytes[data+11]||bytes[data+12]>1)throw failure('PNG画素形式');
     } else if(type==='acTL'){
       if(size!==8||declared||idat)throw failure('APNG構造');declared=u32(data);if(!declared||declared>MAX_FRAMES)throw failure('フレーム数の上限');
     } else if(type==='fcTL'){
@@ -103,6 +116,7 @@ function png(p,start=0,length=p.bytes.length) {
   return done('png',width,height,{frameCount:frames||1,orientation,
     ...(profile?{profileRange:profile}:{}),...(keptFrom?{decodeRanges:[...kept,[keptFrom,end]]}:{})});
 }
+/** @param {ReturnType<typeof parser>} p */
 function jpeg(p) {
   const {bytes,need,u16,text,step,dims,frame,done}=p;let pos=2,width=0,height=0,orientation=1,scan=false,ended=false;
   while(pos<bytes.length){
@@ -130,6 +144,7 @@ function jpeg(p) {
   // The codec receives only the inspected primary image.
   return done('jpeg',width,height,{orientation,...(pos<bytes.length?{decodeRanges:[[0,pos]]}:{})});
 }
+/** @param {ReturnType<typeof parser>} p */
 function gif(p) {
   const {bytes,need,u16,step,frame,dims,done}=p;need(0,13);const width=u16(6,true),height=u16(8,true);dims(width,height);
   let pos=13+((bytes[10]&128)?3*(1<<((bytes[10]&7)+1)):0),frames=0,ended=false;need(0,pos);
@@ -147,9 +162,12 @@ function gif(p) {
   }
   if(!frames||!ended||pos!==bytes.length)throw failure('GIF終端');return done('gif',width,height,{frameCount:frames});
 }
+/** @param {ReturnType<typeof parser>} p */
 function webp(p) {
   const {bytes,need,u32,text,step,dims,frame,done}=p;need(0,20);if(u32(4,true)+8!==bytes.length)throw failure('WebP RIFF長');
+  /** @param {number} o */
   const u24=o=>{need(o,3);return bytes[o]+bytes[o+1]*256+bytes[o+2]*65536;};
+  /** @param {string} type @param {number} data @param {number} size */
   const bitstream=(type,data,size)=>{
     if(type==='VP8 '){if(size<10||bytes[data]&1||!text(data+3,'\x9d\x01\x2a'))throw failure('WebP VP8');return dims(p.u16(data+6,true)&0x3fff,p.u16(data+8,true)&0x3fff);}
     if(type==='VP8L'){if(size<5||bytes[data]!==0x2f||bytes[data+4]>>5)throw failure('WebP VP8L');const bits=u32(data+1,true);return dims((bits&0x3fff)+1,((bits>>>14)&0x3fff)+1);}
@@ -183,6 +201,7 @@ function webp(p) {
   else {if(!staticImage)throw failure('WebP画素なし');if(width&&(width!==staticImage.width||height!==staticImage.height))throw failure('WebP宣言寸法');width=staticImage.width;height=staticImage.height;frame(width,height);}
   return done('webp',width,height,{frameCount:frames||1,orientation});
 }
+/** @param {ReturnType<typeof parser>} p @param {number} start @param {number} length */
 function dib(p,start,length,{icon=false}={}) {
   const {bytes,u16,u32,need,dims}=p;need(start,length);const header=u32(start,true);
   if(![12,40,108,124].includes(header)||header>length)throw failure('未対応のBMP header');
@@ -199,10 +218,12 @@ function dib(p,start,length,{icon=false}={}) {
   const row=Math.ceil(width*bits/32)*4,pixelBytes=row*height,minOffset=header+paletteBytes+masks;
   if(pixelBytes>length-minOffset)throw failure('BMP画素範囲');return {width,height,pixelBytes,minOffset};
 }
+/** @param {ReturnType<typeof parser>} p */
 function bmp(p) {
   const {u32,need,frame,done}=p;need(0,26);if(u32(2,true)!==p.bytes.length)throw failure('BMP file長');const offset=u32(10,true),size=u32(14,true);
   if(offset<14+size||offset>p.bytes.length)throw failure('BMP画素offset');const {width,height,pixelBytes,minOffset}=dib(p,14,p.bytes.length-14);if(offset<14+minOffset||pixelBytes>p.bytes.length-offset)throw failure('BMP画素範囲');frame(width,height);return done('bmp',width,height);
 }
+/** @param {ReturnType<typeof parser>} p */
 function ico(p) {
   const {bytes,u16,u32,need,step,frame,done}=p;need(0,6);const count=u16(4,true);if(!count||count>MAX_FRAMES)throw failure('ICO entry数');need(6,count*16);
   let width=0,height=0;
@@ -210,12 +231,13 @@ function ico(p) {
     step();const pos=6+i*16,w=bytes[pos]||256,h=bytes[pos+1]||256,size=u32(pos+8,true),offset=u32(pos+12,true);
     if(offset<6+count*16||!size)throw failure('ICO entry範囲');need(offset,size);
     const nested=bytes[offset]===137?png(p,offset,size):dib(p,offset,size,{icon:true});
-    if(nested.encodedWidth&&nested.frameCount!==1)throw failure('ICOアニメーション');
-    if((nested.encodedWidth??nested.width)!==w||(nested.encodedHeight??nested.height)!==h)throw failure('ICO内包寸法');frame(w,h);
+    if('encodedWidth' in nested&&nested.frameCount!==1)throw failure('ICOアニメーション');
+    if(('encodedWidth' in nested ? nested.encodedWidth : nested.width)!==w||('encodedHeight' in nested ? nested.encodedHeight : nested.height)!==h)throw failure('ICO内包寸法');frame(w,h);
     if(w*h>width*height){width=w;height=h;}
   }
   return done('ico',width,height,{embeddedImages:count});
 }
+/** @param {ReturnType<typeof parser>} p */
 function svg(p) {
   // Deliberately a tiny drawing language, not a sanitizer or a general SVG
   // renderer: root + at most 128 solid rectangles. Nothing is sent to SVG codecs.
@@ -223,27 +245,33 @@ function svg(p) {
   let source;try{source=new TextDecoder('utf-8',{fatal:true}).decode(bytes).trim();}catch{throw failure('SVG文字コード');}
   if(/[&!?]|<!/.test(source))throw failure('未対応のSVG構文');
   const match=/^<svg\b([^>]*)>([\s\S]*)<\/svg\s*>$/.exec(source);if(!match)throw failure('未対応のSVG構造');
+  /** @param {string} text @param {string[]} allowed */
   const attributes=(text,allowed)=>{
-    if(text.length>4096)throw failure('SVG属性の上限');const out={};let rest=text,count=0;
+    if(text.length>4096)throw failure('SVG属性の上限');
+    /** @type {Record<string,string>} */
+    const out={};let rest=text,count=0;
     while(rest.trim()){
       const m=/^\s+([A-Za-z][A-Za-z0-9]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(rest);
       if(!m||++count>12||!allowed.includes(m[1])||Object.hasOwn(out,m[1]))throw failure('未対応のSVG属性');out[m[1]]=m[2]??m[3];rest=rest.slice(m[0].length);
     }return out;
   };
   const root=attributes(match[1],['xmlns','width','height','viewBox']);if(root.xmlns&&root.xmlns!=='http://www.w3.org/2000/svg')throw failure('SVG namespace');
+  /** @param {string|undefined} value */
   const number=(value,fallback=0)=>{if(value==null)return fallback;if(!/^-?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value)||value.length>16)throw failure('SVG数値');const n=Number(value);if(!Number.isFinite(n)||Math.abs(n)>1e6)throw failure('SVG数値の上限');return n;};
   let box;if(root.viewBox){const values=root.viewBox.trim().split(/[ ,]+/);if(values.length!==4)throw failure('SVG viewBox');box=values.map(v=>number(v));if(box[2]<=0||box[3]<=0)throw failure('SVG viewBox');}
   const width=number(root.width,box?.[2]??0),height=number(root.height,box?.[3]??0);dims(width,height);box??=[0,0,width,height];
   let rest=match[2],rects=[];
   while(rest.trim()){
     const m=/^\s*<rect\b([^>]*)\/\s*>/.exec(rest);if(!m||rects.length>=128)throw failure('未対応のSVG要素');
-    const a=attributes(m[1],['x','y','width','height','fill','opacity']);const size=(v,axis)=>v==='100%'?axis:number(v);
+    const a=attributes(m[1],['x','y','width','height','fill','opacity']);
+    /** @param {string|undefined} v @param {number} axis */ const size=(v,axis)=>v==='100%'?axis:number(v);
     const fill=a.fill??'black';if(!/^(?:#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6}|black|white|red|green|blue|yellow|gray|grey|transparent|none)$/.test(fill))throw failure('未対応のSVG色');
     const rect={x:number(a.x),y:number(a.y),width:size(a.width,box[2]),height:size(a.height,box[3]),fill,opacity:number(a.opacity,1)};
     if(rect.width<0||rect.height<0||rect.opacity<0||rect.opacity>1)throw failure('SVG矩形の範囲');rects.push(Object.freeze(rect));rest=rest.slice(m[0].length);
   }
   frame(width,height);return done('svg',width,height,{svgRects:Object.freeze(rects),viewBox:Object.freeze(box)});
 }
+/** @param {unknown} value @param {ImageLimits} [limits] */
 export function inspectImageMetadata(value,limits={}) {
   const p=parser(value,limits),b=p.bytes;
   if(b.length>=8&&b[0]===137&&p.text(1,'PNG\r\n\x1a\n'))return png(p);
@@ -258,12 +286,14 @@ export function inspectImageMetadata(value,limits={}) {
   if(b[i]===60&&b.length-i>=4&&p.text(i,'<svg'))return svg(p);
   throw failure('未知・未対応の画像形式');
 }
+/** @param {Blob} blob @param {ImageLimits} [limits] */
 export async function inspectImage(blob,limits={}) {
   if(!blob||!Number.isSafeInteger(blob.size)||blob.size<=0||blob.size>(limits.maxBytes??MAX_BYTES))throw failure('ファイル容量の上限');
   const buffer=await blob.arrayBuffer(),metadata=inspectImageMetadata(buffer,limits);
   if(metadata.profileRange)await boundedInflate(new Uint8Array(buffer).subarray(...metadata.profileRange));
   return metadata;
 }
+/** @param {Uint8Array<ArrayBuffer>} compressed */
 async function boundedInflate(compressed) {
   let total=0;
   try {
