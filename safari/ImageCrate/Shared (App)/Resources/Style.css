@@ -1,51 +1,23 @@
-* {
-    -webkit-user-select: none;
-    -webkit-user-drag: none;
-    cursor: default;
-}
-
+/* Yohaku 1.1.0 · monochrome subset of generated yohaku.css */
 :root {
-    color-scheme: light dark;
-
-    --spacing: 20px;
+  color-scheme: light dark;
+  --yohaku-ground: #F5F5F4;
+  --yohaku-ink: #1B1B1B;
+  --yohaku-text-secondary: #6E6E73;
+  --yohaku-accent: #1B1B1B;
+  --yohaku-on-accent: #FFFFFF;
+  --yohaku-screen-x: 20px;
+  --yohaku-section-gap: 24px;
 }
-
-html {
-    height: 100%;
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --yohaku-ground: #0E0E0D;
+    --yohaku-ink: #F2F2F0;
+    --yohaku-text-secondary: #98989F;
+    --yohaku-accent: #F2F2F0;
+    --yohaku-on-accent: #0E0E0D;
+  }
 }
-
-h1 {
-    margin: 0;
-    font-size: 1.4em;
-}
-
-p {
-    margin: 0;
-}
-
-ol {
-    margin: 0;
-    padding-left: 1.4em;
-    max-width: 30em;
-    text-align: start;
-}
-
-body {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-direction: column;
-
-    gap: var(--spacing);
-    margin: 0;
-    padding: var(--spacing) calc(var(--spacing) * 2);
-    box-sizing: border-box;
-    min-height: 100%;
-
-    font: -apple-system-short-body;
-    text-align: center;
-}
-
 body:not(.platform-mac, .platform-ios) :is(.platform-mac, .platform-ios) {
     display: none;
 }
@@ -74,10 +46,46 @@ body.state-off :is(.state-on, .state-unknown) {
     display: none;
 }
 
-img {
-    border-radius: 22%;
+
+body {
+    margin: auto;
+    min-height: 100dvh;
+    max-width: 34rem;
+    box-sizing: border-box;
+    padding: 32px var(--yohaku-screen-x);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--yohaku-section-gap);
+    justify-content: center;
+    background: var(--yohaku-ground);
+    color: var(--yohaku-ink);
+    font: -apple-system-body;
+    line-height: 1.6;
+    text-align: center;
+    overflow-wrap: anywhere;
 }
 
-button {
-    font-size: 1em;
+img { width: 72px; height: 72px; border-radius: 22%; }
+h1, p, ol { margin: 0; }
+h1 { font-size: 1.875rem; letter-spacing: -.04em; line-height: 1.2; }
+p { color: var(--yohaku-text-secondary); }
+ol {
+    padding: 20px 20px 20px 3em;
+    text-align: start;
+    list-style: decimal-leading-zero;
 }
+li + li { margin-top: 16px; }
+li::marker { font-weight: bold; }
+button {
+    background: var(--yohaku-accent);
+    color: var(--yohaku-on-accent);
+    font: inherit;
+    font-weight: 600;
+    border: none;
+    border-radius: 999px;
+    padding: 10px 24px;
+    min-height: 48px;
+    cursor: pointer;
+}
+button:focus-visible { outline: 2px solid var(--yohaku-ink); outline-offset: 4px; }
