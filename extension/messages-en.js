@@ -390,6 +390,7 @@ export const EN = Object.freeze({
   "元ページ": "Source",
   "再スキャン": "Rescan",
   "画像": "Images",
+  "ページの画像": "Page images",
   "表示0 / 全0件": "0 shown / 0 total",
   "すべて": "All",
   "選択済み 0": "Selected 0",

@@ -62,7 +62,6 @@ interface WorkspaceElements {
   'save-heading': HTMLElementTagNameMap['h2']
   'recovery-summary': HTMLElementTagNameMap['p']
   'recovery-cancel': HTMLElementTagNameMap['button']
-  'selection-mark': HTMLElementTagNameMap['span']
   'selection': HTMLElementTagNameMap['button']
   'selection-hint': HTMLElementTagNameMap['p']
   'cancel': HTMLElementTagNameMap['button']

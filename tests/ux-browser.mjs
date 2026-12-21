@@ -337,6 +337,30 @@ try {
   assert.equal(await manager.locator(".scan-status.sr-only").count(), 1, "initial total remains a live announcement");
   assert.equal(await manager.locator('.image-select:checked').count(), 0);
   assert.equal(await manager.locator('#help').getAttribute('open'), null);
+  // Check the first view before filters and save history add extra rows.
+  for (const [width, columns, colorScheme] of [[320, 2, 'dark'], [390, 2, 'light'], [768, 3, 'dark'], [1280, 4, 'light']]) {
+    await manager.setViewportSize({width, height: 800});
+    await manager.emulateMedia({colorScheme});
+    await manager.evaluate(() => window.scrollTo(0, 0));
+    const layout = await manager.evaluate(() => {
+      const grid = document.querySelector('#grid');
+      const image = grid.querySelector('.thumb');
+      const footer = document.querySelector('.footer-inner');
+      return {
+        columns: getComputedStyle(grid).gridTemplateColumns.split(' ').length,
+        fits: document.documentElement.scrollWidth <= innerWidth && footer.scrollWidth <= footer.clientWidth,
+        firstRowVisible: image.getBoundingClientRect().bottom <= footer.getBoundingClientRect().top,
+        theme: getComputedStyle(document.documentElement).backgroundColor,
+      };
+    });
+    assert.equal(layout.columns, columns);
+    assert.ok(layout.fits && layout.firstRowVisible, JSON.stringify(layout));
+    assert.equal(layout.theme, colorScheme === 'dark' ? 'rgb(14, 14, 13)' : 'rgb(245, 245, 244)');
+    await screenshot(manager, `initial-${width}-${colorScheme}`);
+  }
+  await manager.setViewportSize({width: 1280, height: 900});
+  await manager.emulateMedia({colorScheme: null});
+  checked('light and dark galleries keep the first row visible above the save tray');
   await manager.locator('#destination-change').click();
   await readyRemember(manager);
   assert.equal(await manager.locator('#directory-status').isVisible(),false);
