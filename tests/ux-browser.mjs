@@ -110,6 +110,13 @@ try {
   const { id } = await browserSession.send('Extensions.loadUnpacked', { path: extension });
   worker = context.serviceWorkers().find(value => value.url().includes(id));
   if (!worker) worker = await context.waitForEvent('serviceworker', { predicate: value => value.url().includes(id) });
+  const disconnected = await context.newPage();
+  await disconnected.goto(`chrome-extension://${id}/workspace.html`);
+  await disconnected.waitForSelector('#error:not([hidden])');
+  assert.match(await disconnected.locator('#error').innerText(), /元ページ/);
+  assert.equal(await disconnected.locator('.source-bar:visible, .gallery:visible, #footer:visible').count(), 0);
+  await disconnected.close();
+
   const tabFor = page => worker.evaluate(async url => (await chrome.tabs.query({})).find(tab => tab.url === url), page.url());
   const collectPage = (tabId, options = {}) => worker.evaluate(async ({ tabId, options }) => {
     const results = await chrome.scripting.executeScript({ target: { tabId }, func: globalThis.__qaCollect, args: [options] });
@@ -310,6 +317,10 @@ try {
   assert.equal(density.dimensionSource, 'source');
   assert.equal(density.width, 900, 'source naturalWidth is density-corrected');
   const manager = await openWorkspace(source);
+  const zoom = manager.getByRole('button', { name: '大きく確認', exact: true }).first();
+  await zoom.waitFor();
+  assert.equal(await zoom.textContent(), '', 'single-image zoom has an accessible name without covering the photo');
+  assert.equal(await manager.locator(".scan-status.sr-only").count(), 1, "initial total remains a live announcement");
   assert.equal(await manager.locator('.image-select:checked').count(), 0);
   assert.equal(await manager.locator('#help').getAttribute('open'), null);
   await manager.locator('#filters > summary').click();

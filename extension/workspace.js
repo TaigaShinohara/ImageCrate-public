@@ -237,7 +237,7 @@ function updateSummary() {
     }
     $('selection').textContent=`${t('選択{n}件',{n:selected.size})}${hidden ? t(' · 非表示{n}件を含む',{n:hidden}) : ''}`;
     $('footer').dataset.selected=String(selected.size > 0);
-    $('selection-hint').textContent=hidden ? t('非表示の画像も保存します') : selected.size ? t('選んだ画像をまとめて保存') : t(onboardingHint || '画像を選んでください');
+    $('selection-hint').textContent=hidden ? t('非表示の画像も保存します') : selected.size ? '' : t(onboardingHint || '画像を選んでください');
     const failedScope=state.ui?.saveScope==='failed' && state.ui.failedBatchId===state.batch?.id;
     $('recovery-summary').hidden=!failedScope;$('recovery-cancel').hidden=!failedScope;
     $('recovery-summary').textContent=t('中断した{n}件を新しい保存先・形式で保存します。通常の選択{selected}件は保持します。',{n:batch.interrupted,selected:selected.size});
@@ -262,6 +262,8 @@ function renderImages() {
 async function scan(continuation=false) {
   if(isBusy()) return;
   const isInitial = !state.scanned;
+  const scanStatus=$('message').parentElement;
+  scanStatus.classList.remove('sr-only');
   loading=true;clearError();updateSummary();$('message').textContent=t('画像を探しています…');
   try { await uiWrites.catch(()=>{});applyState(await send('scan',{continuation}));render();const added=state.scan?.addedURLs?.length || 0;
     const total=state.items.length;
@@ -269,7 +271,10 @@ async function scan(continuation=false) {
       : state.scan?.scanLimited ? t('取得の上限に達しました。取得済みの画像を確認してください。')
       : continuation?t('続きを取得 · 合計{total}件（追加{added}件）',{total,added})
       : added && !isInitial ? t('{total}件の候補を取得 · 今回追加{added}件',{total,added})
-      : t('{total}件の候補を取得',{total}); }
+      : t('{total}件の候補を取得',{total});
+    // The initial total is already visible next to the gallery heading.
+    if(isInitial && !continuation && !state.scan?.workLimited && !state.scan?.scanLimited) scanStatus.classList.add('sr-only');
+  }
   catch(e){error(e);$('message').textContent=t('取得できませんでした。元ページからやり直せます。');}
   finally {loading=false;updateSummary();}
 }
@@ -359,7 +364,7 @@ function openSettings() {
   if(!settings || !state || isBusy()) return;
   draft={...settings};draftHandle=directoryHandle;draftPermission=directoryPermission;settingsGeneration++;
   draftRememberPolicy=null;draftRemember=true;rememberLoading=true;
-  $('settings-description').textContent=t('保存する場所・まとめるフォルダ名・保存形式を指定できます。適用後に保存ボタンを押してください。');
+  $('settings-description').textContent=t('設定を適用した後、一覧で保存してください。');
   $('folder-name').value=draft.folderName;$('output-format').value=draft.format || 'original';$('settings-error').hidden=true;
   $('save-settings').showModal();renderDestination();
   readRememberPreference(settingsGeneration);
@@ -422,7 +427,7 @@ function renderDestination() {
   $('destination-preview').textContent=destinationLabel(resolved);
   $('destination-downloads').checked=!custom&&!zipping;$('destination-directory').checked=custom;$('destination-zip').checked=zipping;
   $('remember-destination').checked=draftRemember;
-  $('remember-destination-help').textContent=rememberLoading?t('次回用の保存先設定を読み込んでいます…'):!draftRememberPolicy?t('次回用の保存先設定を読み込めませんでした。設定を開き直してください。'):t('現在の次回用設定: {value}。OFFで次回用の保存先を忘れます。現在の作業の再読み込み・中断分の再開に必要な参照は保持します。',{value:draftRememberPolicy.remember?'ON':'OFF'});
+  $('remember-destination-help').textContent=rememberLoading?t('次回用の保存先設定を読み込んでいます…'):!draftRememberPolicy?t('次回用の保存先設定を読み込めませんでした。設定を開き直してください。'):t('現在の次回用設定: {value}。オフにすると次回の保存先を忘れます。この作業の再読み込みや再開には保存先を保持します。',{value:draftRememberPolicy.remember?'ON':'OFF'});
   $('remember-destination').setAttribute('aria-busy',String(rememberLoading));
   const folderPicker=Boolean(window.showDirectoryPicker);
   $('chosen-directory').textContent=!folderPicker?t('このブラウザはフォルダの指定に対応していません。ZIPファイルで保存してください。'):draftHandle?t('選択した「{name}」',{name:draftHandle.name}):t('フォルダを選んで保存');
@@ -952,4 +957,15 @@ try {
   if(shouldAutoShowOnboarding())onboarding?.open(false);
   requestAnimationFrame(()=>window.scrollTo(0,state.ui?.scrollY || 0));
   syncPolling();
-} catch(e){error(e);$('message').textContent=t('元ページで拡張アイコンを押し直してください。');$('scan').disabled=true;}
+} catch(e) {
+  error(e);
+  $('scan').disabled=true;
+  if(!state) {
+    // No workspace is connected. The alert already explains how to reopen it.
+    document.querySelector('.source-bar').hidden=true;
+    document.querySelector('.gallery').hidden=true;
+    $('footer').hidden=true;
+  } else {
+    $('message').textContent=t('元ページで拡張アイコンを押し直してください。');
+  }
+}
