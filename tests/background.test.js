@@ -138,7 +138,7 @@ async function browser(t, options = {}) {
       return new Promise((resolve, reject) => {
         const timeout = setTimeout(() => reject(new Error('Background did not respond')), options.messageTimeoutMs || 1000);
         messages.emit({ sessionId: 'work', instance: 'current-page', ...message },
-          { id: 'test', url: 'chrome-extension://test/workspace.html?id=work', tab: { id: tabId } },
+          { id: 'test', url: 'chrome-extension://test/workspace.html?id='+(message.sessionId ?? 'work'), tab: { id: tabId } },
           (response) => { clearTimeout(timeout); resolve(response); });
       });
     },
@@ -2387,4 +2387,92 @@ test('malformed workspace collections cannot block another workspace or be overw
   const reply=await h.send({type:'ui',patch:{query:'valid'}});
   assert.equal(reply.ok,true,reply.error);
   assert.deepEqual(h.store.get('workspace:broken'),broken);
+});
+
+test('invalid message fields cannot replace the owner or bypass selection revisions',async t=>{
+  const h=await browser(t);
+  const [url]=imageItems(h);
+  for(const message of [
+    {type:'hello',instance:{}},
+    {type:'ui',patch:{width:[500]}},
+    {type:'ui',patch:{selectedURLs:[url]},baseRevision:'0'},
+    {type:'scan',continuation:'false'},
+    {type:'settings',settings:{folderName:['wrong']}},
+    {type:'dimensions',updates:'bad'}
+  ]) assert.equal((await h.send(message)).ok,false,message.type);
+  assert.equal(h.scriptCalls.length,0);
+  assert.deepEqual(h.store.get('workspace:work').items,h.state.items);
+});
+
+test('only the exact workspace document and owning tab may send commands',async t=>{
+  const h=await browser(t);
+  const message={type:'hello',sessionId:'work',instance:'other'};
+  const sender={id:'test',tab:{id:100},url:'chrome-extension://test/workspace.html?id=work'};
+  for(const patch of [{url:sender.url.replace('.html','.html.old')},{url:sender.url+'2'},{frameId:1},{tab:{}}]){
+    assert.deepEqual(h.chrome.runtime.onMessage.emit(message,{...sender,...patch},()=>{}),[undefined]);
+  }
+});
+
+test('malformed injected scan pages cannot replace valid candidates',async t=>{
+  const h=await browser(t);imageItems(h);
+  for(const page of [{items:[{url:42}]},{items:[{url:'file:///tmp/f'}]},{items:[],notices:{}},
+    {items:[],cursor:[]},{items:[{url:'https://images.test/a',occurrences:[false]}]}]){
+    h.scriptResults.push(page);
+    assert.equal((await h.send({type:'scan'})).ok,false,JSON.stringify(page));
+    assert.deepEqual(h.store.get('workspace:work').items,h.state.items);
+  }
+});
+
+test('invalid source reservation records cannot be overwritten by another scan',async t=>{
+  const h=await browser(t);imageItems(h);
+  const key='imagecrate.sourceFlights.v1',broken={a:{id:'b',tabId:'1'}};
+  h.store.set(key,broken);
+  assert.equal((await h.send({type:'scan'})).ok,false);
+  assert.deepEqual(h.store.get(key),broken);assert.equal(h.scriptCalls.length,0);
+});
+
+test('invalid download search replies cannot complete a job or authorize cancellation',async t=>{
+  const h=await browser(t);
+  h.state.jobs=[{id:'a',downloadId:42,url:'https://source.test/a',status:'in_progress',cancelRequested:true}];h.persist();
+  for(const value of [[{state:'complete'}],[{id:42,state:'in_progress',bytesReceived:'1'}],{},[{id:42,state:'other'}]]){
+    h.chrome.downloads.search=async()=>value;
+    const reply=await h.send({type:'get'});
+    assert.equal(reply.ok,true,reply.error);
+    assert.notEqual(reply.data.jobs[0].status,'complete');
+    assert.deepEqual(h.cancelled,[]);
+  }
+});
+
+test('persisted queue entries with unsafe URLs or paths cannot start a download',async t=>{
+  const h=await browser(t);
+  for(const patch of [{url:'file:///tmp/not-image'},{filename:'../outside.png'},{url:{}}]){
+    h.state.jobs=[{id:'job',url:'https://images.test/image.png',status:'queued',filename:'folder/image.png',...patch}];
+    h.persist();
+    await h.send({type:'get'});
+    assert.deepEqual(h.requested,[]);
+  }
+});
+
+test('legacy null folder names still default to the source title',async t=>{
+  const h=await browser(t);
+  h.state.saveSettings={folderName:null,destination:'downloads',format:'original',directoryName:''};h.persist();
+  const reply=await h.send({type:'hello'});
+  assert.equal(reply.ok,true,reply.error);
+  assert.equal(reply.data.saveSettings.folderName,h.state.title);
+});
+
+test('malformed tab updates cannot close an unrelated workspace',async t=>{
+  const h=await browser(t);
+  h.updated.emit(100,{url:{}},{id:100});
+  h.updated.emit(100,{url:'https://example.test/'},{id:101,url:'https://example.test/'});
+  const reply=await h.send({type:'get'});
+  assert.equal(reply.ok,true,reply.error);
+});
+
+test('a search result without ownership evidence cannot cancel a download',async t=>{
+  const h=await browser(t);
+  h.state.jobs=[{id:'a',downloadId:42,url:'https://source.test/a',status:'in_progress',cancelRequested:true}];h.persist();
+  h.chrome.downloads.search=async()=>[{id:42,state:'in_progress'}];
+  await h.send({type:'get'});
+  assert.deepEqual(h.cancelled,[]);
 });

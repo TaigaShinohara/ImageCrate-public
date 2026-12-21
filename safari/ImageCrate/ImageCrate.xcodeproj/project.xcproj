@@ -219,6 +219,12 @@
                 "ImageCrate Extension (macOS)/resources",
               ],
             }, {
+              "path": "../../../extension/runtime-validation.js",
+              "target-membership": [
+                "ImageCrate Extension (iOS)/resources",
+                "ImageCrate Extension (macOS)/resources",
+              ],
+            }, {
               "path": "../../../extension/session-state.js",
               "target-membership": [
                 "ImageCrate Extension (iOS)/resources",

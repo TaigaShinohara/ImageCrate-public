@@ -104,10 +104,10 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
     if(host.isEmbedded)return true;
     let revision=permissionRevision;
     const contains=()=>permissions?.contains?.({origins:[host.pattern]});
-    if(await contains()||!sourceBlocked.has(host.key)&&await sourceAccess(url))return true;
+    if(await contains()===true||!sourceBlocked.has(host.key)&&await sourceAccess(url)===true)return true;
     // A grant can arrive while the read-only source check is awaiting the
     // worker. Do not publish its stale false result after that grant event.
-    while(revision!==permissionRevision){revision=permissionRevision;if(await contains())return true;}
+    while(revision!==permissionRevision){revision=permissionRevision;if(await contains()===true)return true;}
     return false;
   };
   /** @param {string} key */
@@ -230,7 +230,7 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
       // Safari does not extend activeTab to fetches from this page, so a
       // source-page image fails until its host is granted. Offer that grant.
       if(error instanceof TypeError&&error.message==='Load failed'&&!job.host.isEmbedded&&current(job)
-        &&!await operation.wait(Promise.resolve(permissions?.contains?.({origins:[job.host.pattern]})))){
+        &&await operation.wait(Promise.resolve(permissions?.contains?.({origins:[job.host.pattern]})))!==true){
         sourceBlocked.add(job.host.key);unavailable.set(job.url,job.host.key);throw permissionError();
       }
       throw error;
@@ -271,7 +271,7 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
   };
   /** @param {chrome.permissions.Permissions} removed */
   const permissionRemoved=removed=>{
-    if(!removed?.origins?.length)return;
+    if(!Array.isArray(removed?.origins)||!removed.origins.length)return;
     // Stop and clear display/cache synchronously with the removal event. A
     // permission query is asynchronous, so waiting for it would leave old
     // output visible and a queued operation eligible to start. Conservatively
@@ -285,13 +285,13 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
   };
   /** @param {chrome.permissions.Permissions} added */
   const permissionAdded=added=>{
-    if(!added?.origins?.length)return;
+    if(!Array.isArray(added?.origins)||!added.origins.length)return;
     permissionRevision++;
     for(const [key,host]of hosts){
       if(host.isEmbedded||!hasUnavailable(key)||requestingHosts.has(key))continue;
       const epoch=hostEpoch(key);
       Promise.resolve().then(()=>permissions.contains({origins:[host.pattern]})).then(allowed=>{
-        if(disposed||!allowed||hostEpoch(key)!==epoch||!hasUnavailable(key))return;
+        if(disposed||allowed!==true||hostEpoch(key)!==epoch||!hasUnavailable(key))return;
         sourceBlocked.delete(key);
         for(const [failureKey,value]of failures)if(value.host===key)failures.delete(failureKey);
         notify(key);
@@ -314,7 +314,7 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
       try{requested=permissions.request({origins:[host.pattern]});}catch{requestingHosts.delete(host.key);return Promise.reject(new Error('配信元へのアクセスを許可できませんでした。'));}
       return Promise.resolve(requested).then(allowed=>{
         if(disposed||epoch!==hostEpoch(host.key))return false;
-        if(!allowed){invalidateHost(host.key);return false;}
+        if(allowed!==true){invalidateHost(host.key);return false;}
         sourceBlocked.delete(host.key);controller.retry(value);return true;
       }).finally(()=>requestingHosts.delete(host.key));
     },
@@ -341,7 +341,7 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
       return permissionCheck.then(allowed=>{
         // A missing grant is a normal UI state. Invalidating here would notify
         // the gallery, load again, and repeat forever for an unavailable host.
-        if(!allowed){if(unavailable.size>=1000)unavailable.delete(unavailable.keys().next().value ?? "");unavailable.set(url,host.key);throw permissionError();}
+        if(allowed!==true){if(unavailable.size>=1000)unavailable.delete(unavailable.keys().next().value ?? "");unavailable.set(url,host.key);throw permissionError();}
         if(disposed||key!==`${generation}:${hostEpoch(host.key)}:${kind}:${url}`)throw new DOMException('古いプレビューです。','AbortError');
         unavailable.delete(url);
         if(signal?.aborted)throw abortError(signal);

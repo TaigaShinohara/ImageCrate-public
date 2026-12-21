@@ -1,9 +1,18 @@
+import {MEDIA_LIMITS} from './media-limits.js';
 import {inspectImage} from './image-metadata.js';
 
 // A fresh dedicated worker owns one job and is terminated on every terminal
 // path by its caller. Original network Blobs never become HTMLImageElement src.
 /** @param {Blob} blob @param {Metadata} expected @param {EncodeOptions} [options] */
 export async function renderStaticImage(blob, expected, options={}, environment=globalThis) {
+  const limits=MEDIA_LIMITS.converter;
+  if (!(blob instanceof Blob) || !expected || !options || typeof options!=='object' || Array.isArray(options)
+    || (options.format!==undefined && !['png','jpg','webp'].includes(options.format))
+    || (options.quality!==undefined && (!Number.isFinite(options.quality) || options.quality<0 || options.quality>1))
+    || /** @type {const} */ (['maxInputBytes','maxOutputBytes','sourceMaxDimension']).some(key=>{
+      const value=options[key],limit=key==='sourceMaxDimension' ? limits.maxDimension : limits[key];
+      return value!==undefined && (!Number.isSafeInteger(value) || value<1 || value>limit);
+    })) throw new Error('画像の事前検査が必要です。');
   const metadata=await inspectImage(blob,{maxBytes:options.maxInputBytes??32*1024*1024,maxPixels:24_000_000,maxDimension:options.sourceMaxDimension??16384});
   if(metadata.format!==expected?.format||metadata.width!==expected.width||metadata.height!==expected.height||metadata.frameCount!==expected.frameCount||metadata.decodedPixels!==expected.decodedPixels)throw new Error('画像metadataが一致しません。');
   const type=({png:'image/png',jpg:'image/jpeg',webp:'image/webp'})[options.format??'png'];
@@ -29,7 +38,7 @@ export async function renderStaticImage(blob, expected, options={}, environment=
       context.drawImage(bitmap,0,0,width,height);bitmap.close();bitmap=null;
     }
     const output=await canvas.convertToBlob({type,quality:options.quality??0.92});
-    if(!output||output.type!==type||!output.size||output.size>(options.maxOutputBytes??64*1024*1024))throw new Error('選んだ形式・容量で画像を作成できません。');
+    if(!(output instanceof Blob)||output.type!==type||!output.size||output.size>(options.maxOutputBytes??64*1024*1024))throw new Error('選んだ形式・容量で画像を作成できません。');
     return {blob:output,width:metadata.width,height:metadata.height,displayWidth:width,displayHeight:height};
   } finally {
     bitmap?.close();if(canvas){canvas.width=1;canvas.height=1;}

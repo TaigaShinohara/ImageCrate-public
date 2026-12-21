@@ -1,7 +1,8 @@
 /// <reference path="../types/ui.d.ts" />
 /// <reference path="../types/workspace-elements.d.ts" />
+import { checkReply } from './runtime-validation.js';
 import { fileLabel, extensionOf, matchesImage, summarizeJobs, formatBytes, publicError, saveSettings, destinationLabel, permissionOrigins, requiresWorkspace, formatLabel } from './utils.js';
-import { getDirectory, putDirectory, deleteDirectory, getLastDestination, putLastDestination, getRememberDestination } from './directory-store.js';
+import { isDirectory, getDirectory, putDirectory, deleteDirectory, getLastDestination, putLastDestination, getRememberDestination } from './directory-store.js';
 import { Gallery, candidateCatalog } from './gallery.js';
 import { writeImage, writeBlob } from './directory-writer.js';
 import { convertImage, canEncodeWebP } from './image-converter.js';
@@ -88,8 +89,9 @@ function releaseConverted(jobId){
  * @returns {Promise<K extends 'preview-access' ? boolean : K extends 'source'|'prune-directories' ? unknown : Session>}
  */
 async function send(type, extra = {}) {
+  /** @type {unknown} */
   const response = await chrome.runtime.sendMessage({type, sessionId, instance, ...extra});
-  if (!response?.ok) throw new Error(response?.error || '拡張の接続が切れました。作業タブを開き直してください。');
+  checkReply(type,sessionId,response);
   return response.data;
 }
 /** @param {unknown} error */
@@ -416,7 +418,7 @@ async function jobAction(type) {
 /** @param {string[]} urls */
 function requestImageAccess(urls) {
   const origins=permissionOrigins(urls);
-  return origins.length ? chrome.permissions.request({origins}) : Promise.resolve(true);
+  return origins.length ? chrome.permissions.request({origins}).then(granted=>granted===true) : Promise.resolve(true);
 }
 /** @param {unknown} message */
 function settingsError(message) {
@@ -542,6 +544,7 @@ async function chooseDirectory() {
   requestPending=true;$('settings-error').hidden=true;renderDestination();
   try {
     const handle=await picked;if(generation!==settingsGeneration || !draft || !handle)return;
+    if(!isDirectory(handle))throw new Error('保存先の設定が不正です。もう一度フォルダを選んでください。');
     const permission=await handle.queryPermission({mode:'readwrite'});if(generation!==settingsGeneration || !draft)return;
     draftHandle=handle;draftPermission=permission;draft.destination='directory';draft.directoryName=handle.name;
   } catch(e){if(!(e && typeof e==='object' && 'name' in e && e.name==='AbortError') && generation===settingsGeneration)settingsError(publicError(e));}
@@ -632,6 +635,7 @@ async function runManagedBatch(handle) {
     if(handle){
       const preparation=createMediaOperation({signal:controller.signal,deadline:batch.transferBudget?.deadline});
       try{folder=await preparation.wait(handle.getDirectoryHandle(batch.folderName,{create:true}));}finally{preparation.dispose();}
+      if(!isDirectory(folder))throw new Error('保存先の設定が不正です。もう一度フォルダを選んでください。');
     }
     const zipArchive = batch.destination === 'zip' ? new ZipArchive() : null;
     const zipLimit=zipByteLimit();let zipBytes=0,zipFull=0;

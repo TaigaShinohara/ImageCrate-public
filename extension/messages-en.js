@@ -1,6 +1,9 @@
 // English for the Japanese source strings. tests/i18n.test.js checks coverage.
 /** @type {Readonly<Record<string,string>>} */
 export const EN = Object.freeze({
+  "作業情報を読み込めません。": "Could not load the workspace.",
+  "作業ページを開けませんでした。": "Could not open the workspace.",
+  "元ページの取得記録を確認できません。": "Could not verify pending page scans.",
   "オフ": "off",
   "オン": "on",
   "別のフォルダを選ぶ": "Choose another folder",

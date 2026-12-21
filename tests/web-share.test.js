@@ -72,6 +72,10 @@ test('shareOrDownloadZip uses navigator.share when available and handles user ca
   });
 
   try {
+    const supported=fakeNavigator.canShare;
+    fakeNavigator.canShare=()=>'false';
+    assert.equal(canShareFiles(), false);
+    fakeNavigator.canShare=supported;
     assert.equal(canShareFiles(), true);
     const blob = new Blob(['zip-content'], { type: 'application/zip' });
 

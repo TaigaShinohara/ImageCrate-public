@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const directory = name => ({kind:'directory', name, queryPermission(){}, requestPermission(){}, getDirectoryHandle(){}});
+const directory = name => ({kind:'directory', name, queryPermission(){}, requestPermission(){}, getDirectoryHandle(){}, getFileHandle(){}, removeEntry(){}});
 
 let fixtureNumber = 0;
 async function fixture(initial = {}) {
@@ -174,4 +174,10 @@ test('non-directory records cannot become active or remembered directory handles
     await assert.rejects(h.getLastDestination(), /読み込めません/);
     assert.equal(h.records.get('session:broken'),invalid);
   }
+});
+
+test('a partial directory without file operations cannot be restored',async()=>{
+  const partial={kind:'directory',name:'folder',queryPermission(){},requestPermission(){},getDirectoryHandle(){}};
+  const h=await fixture({'last':partial});
+  await assert.rejects(h.getLastDestination(),/読み込めません/);
 });
