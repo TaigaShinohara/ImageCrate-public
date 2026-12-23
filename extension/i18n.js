@@ -6,7 +6,7 @@ import {EN} from './messages-en.js';
 const uiLanguage = globalThis.chrome?.i18n?.getUILanguage?.() || '';
 export const english = uiLanguage !== '' && !/^ja\b/i.test(uiLanguage);
 export const locale = english ? 'en' : 'ja';
-const safari = Boolean(globalThis.chrome?.runtime?.getURL?.('')?.startsWith('safari'));
+export const safari = Boolean(globalThis.chrome?.runtime?.getURL?.('')?.startsWith('safari'));
 // Safari has no downloads API, so copy that offers it would lead nowhere.
 export const lacksDownloads = () => Boolean(globalThis.chrome) && !globalThis.chrome.downloads?.download;
 

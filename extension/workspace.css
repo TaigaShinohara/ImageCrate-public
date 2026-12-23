@@ -300,6 +300,7 @@ button.secondary.preview-access-grant { max-width: 100%; color: var(--accent); b
 .save-status { flex-basis: 100%; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
 .save-error { flex-basis: 100%; margin: 0; padding: 8px 12px; }
 .batch-panel { display: flex; flex-wrap: wrap; align-items: center; flex-basis: 100%; gap: 8px 14px; padding-top: 12px; }
+#batch-toggle { display: none; }
 .batch-status { color: var(--muted); font-size: .8125rem; font-variant-numeric: tabular-nums; }
 .batch-destination { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; flex-basis: 100%; color: var(--muted); font-size: .8125rem; }
 .batch-destination:empty { display: none; }
@@ -421,6 +422,16 @@ body:has(.onboarding-dialog[open]) { overflow: hidden; }
   .selection-info { flex: 1 1 84px; }
   .selection-hint { line-height: 1.3; }
   .save-actions { flex: 1 1 158px; min-width: 0; }
+  /* A finished batch needs one receipt. Keep the next destination editable. */
+  .footer[data-batch-state="complete"] .batch-panel { padding-top: 0; gap: 4px 8px; }
+  .footer[data-batch-state="complete"] .batch-status { flex: 1 1 120px; color: var(--ink); }
+  .footer[data-batch-state="complete"] #batch-toggle { display: inline-flex; font-size: .8125rem; text-decoration: underline; text-underline-offset: 4px; }
+  .footer[data-batch-state="complete"] #batch-toggle[aria-expanded="false"] ~ *,
+  .footer[data-batch-state="complete"] #batch-progress,
+  .footer[data-batch-state="complete"] .save-status,
+  .footer[data-batch-state="complete"][data-selected="false"] .selection-info,
+  .footer[data-batch-state="complete"][data-selected="false"] .save-actions { display: none; }
+  .footer[data-batch-state="complete"] .batch-format { flex-basis: 100%; }
   /* During ZIP handoff the batch summary already names the file and format.
      Keep Stop, the next action and its status together above Safari's toolbar. */
   #cancel:not([hidden]) ~ #save:disabled { display: none; }

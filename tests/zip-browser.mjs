@@ -117,6 +117,22 @@ try {
   assert.match(await manager.locator('#batch').innerText(),/2件共有済み/);
   assert.doesNotMatch(await manager.locator('#batch-progress').getAttribute('aria-valuetext'),/保存完了/);
   assert.equal(await manager.locator('.item-status').filter({hasText:'共有済み'}).count(),2);
+  await manager.setViewportSize({width:390,height:660});
+  const details=manager.locator('#batch-toggle');
+  assert.ok(await details.isVisible());
+  assert.ok(await manager.locator('#batch').isVisible());
+  assert.ok(await manager.locator('#batch-destination').isHidden());
+  assert.ok(await manager.locator('#save').isHidden());
+  assert.ok(await manager.locator('#destination-change').isVisible());
+  assert.ok(await manager.locator('.footer-inner').evaluate(el=>el.offsetHeight<=innerHeight*.22));
+  await details.click();
+  assert.ok(await manager.locator('#batch-destination').isVisible());
+  assert.ok(await manager.locator('#batch-format').isVisible());
+  await details.click();
+  await select(['red.svg']);
+  assert.ok(await manager.locator('#save').isEnabled() && await manager.locator('#save').isVisible());
+  await select([]);
+  await manager.setViewportSize({width:1280,height:900});
   const shared=await manager.evaluate(()=>window.__share.calls.at(-1));
   assert.equal(entries(shared.bytes).length,2,'the shared ZIP holds both images');
 
@@ -130,6 +146,12 @@ try {
   await manager.locator('#cancel').click();await idle();
   assert.deepEqual(await statuses(),['interrupted','interrupted']);
   assert.equal((await session()).selectedURLs.length,2);
+
+  await manager.setViewportSize({width:390,height:660});
+  assert.ok(await details.isHidden());
+  assert.ok(await manager.locator('#retry').isVisible());
+  assert.ok(await manager.locator('#batch-destination').isVisible());
+  await manager.setViewportSize({width:1280,height:900});
 
   // Reload while waiting: same, and the batch can be retried.
   await select(['blue.svg']);await manager.locator('#save').click();await waiting();
