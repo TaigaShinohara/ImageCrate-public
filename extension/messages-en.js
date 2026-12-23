@@ -4,6 +4,8 @@ export const EN = Object.freeze({
   "作業情報を読み込めません。": "Could not load the workspace.",
   "作業ページを開けませんでした。": "Could not open the workspace.",
   "元ページの取得記録を確認できません。": "Could not verify pending page scans.",
+  "結果の詳細": "Details",
+  "詳細を閉じる": "Hide details",
   "オフ": "off",
   "オン": "on",
   "別のフォルダを選ぶ": "Choose another folder",

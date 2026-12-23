@@ -78,6 +78,7 @@ interface WorkspaceElements {
   'batch-panel': HTMLElementTagNameMap['div']
   'batch-progress': HTMLElementTagNameMap['progress']
   'batch': HTMLElementTagNameMap['p']
+  'batch-toggle': HTMLElementTagNameMap['button']
   'batch-format': HTMLElementTagNameMap['p']
   'batch-destination': HTMLElementTagNameMap['p']
   'save-settings': HTMLElementTagNameMap['dialog']

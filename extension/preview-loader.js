@@ -1,4 +1,4 @@
-import {t} from './i18n.js';
+import {safari,t} from './i18n.js';
 import {allowedURL} from './utils.js';
 import {readMediaBlob,createMediaOperation} from './media-reader.js';
 import {inspectImage} from './image-metadata.js';
@@ -104,7 +104,10 @@ export function createPreviewController({ownerId=`preview-${unique()}`,permissio
     if(host.isEmbedded)return true;
     let revision=permissionRevision;
     const contains=()=>permissions?.contains?.({origins:[host.pattern]});
-    if(await contains()===true||!sourceBlocked.has(host.key)&&await sourceAccess(url)===true)return true;
+    // Safari can read the source tab before it can fetch its images. Let the
+    // consent UI wait for the host grant outside the timed fetch queue.
+    if(await contains()===true)return true;
+    if(!safari&&!sourceBlocked.has(host.key)&&await sourceAccess(url)===true)return true;
     // A grant can arrive while the read-only source check is awaiting the
     // worker. Do not publish its stale false result after that grant event.
     while(revision!==permissionRevision){revision=permissionRevision;if(await contains()===true)return true;}

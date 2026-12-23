@@ -272,6 +272,13 @@ window.addEventListener('pagehide',()=>{clearInterval(pollTimer ?? undefined);po
 const sourceChanged=tabId=>{if(state?.tabId===tabId){previews.invalidate();gallery.refreshPreviews();}};
 chrome.tabs?.onUpdated?.addListener((tabId,change)=>{if(change?.url||change?.status==='loading')sourceChanged(tabId);});
 chrome.tabs?.onRemoved?.addListener(sourceChanged);
+const batchToggle=$('batch-toggle');
+/** @param {boolean} expanded */
+function showBatchDetails(expanded) {
+  batchToggle.setAttribute('aria-expanded',String(expanded));
+  batchToggle.textContent=expanded?t('詳細を閉じる'):t('結果の詳細');
+}
+batchToggle.addEventListener('click',()=>showBatchDetails(batchToggle.getAttribute('aria-expanded')!=='true'));
 function updateSummary() {
   if(!state) return;
   const batch=summarizeJobs(state.jobs), busy=loading || requestPending || managedRunning || closingSettings || batch.active > 0;
@@ -291,6 +298,10 @@ function updateSummary() {
   $('batch-progress').value=batch.complete + batch.interrupted + state.jobs.filter(job=>job.status==='in_progress'&&zipStaged.has(job.id)).length;
   $('batch-progress').setAttribute('aria-valuetext',$('batch').textContent);
   $('footer').dataset.batchState=batch.active ? 'active' : batch.interrupted ? 'interrupted' : batch.total ? 'complete' : '';
+  if(batchToggle.dataset.batchId!==state.batch?.id) {
+    batchToggle.dataset.batchId=state.batch?.id ?? '';
+    showBatchDetails(false);
+  }
   $('cancel').hidden=!batch.active;
   $('retry').hidden=!batch.interrupted || batch.active > 0;
   $('retry').disabled=requestPending || managedRunning || state.jobs.some(job=>job.outcomeUnknown);
