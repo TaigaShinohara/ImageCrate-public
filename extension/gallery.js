@@ -2,12 +2,20 @@
 /// <reference path="../types/workspace-elements.d.ts" />
 import {fileLabel, extensionOf, matchesImage, publicError, isDetectedImageFormat} from './utils.js';
 import {previewHost} from './preview-loader.js';
-import {t, locale, lacksDownloads} from './i18n.js';
+import {t, locale, lacksDownloads, safari} from './i18n.js';
 
 /** @template {keyof WorkspaceElements} K @param {K} id */
 const $ = id => /** @type {WorkspaceElements[K]} */ (document.getElementById(id));
 /** @template {keyof HTMLElementTagNameMap} K @param {K} tag @param {string} [cls] @param {string} [text] */
 const node=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
+/** @param {HTMLElement} panel */
+function revealPreviewAccess(panel) {
+  const button=panel.querySelector('.preview-access-grant');
+  const footer=document.getElementById('footer');
+  if(!button||!footer)return;
+  const grant=button.getBoundingClientRect(),tray=footer.getBoundingClientRect();
+  if(grant.bottom>tray.top-8||grant.top<8)button.scrollIntoView({block:'center',behavior:'instant'});
+}
 /** @param {string} name */
 function icon(name) {
   const svg=typeof document.createElementNS==='function'
@@ -163,7 +171,7 @@ export class Gallery {
     this.mode=ui.view&&['all','selected','added'].includes(ui.view)?ui.view:ui.onlySelected?'selected':'all';
     for(const id of /** @type {const} */ (['query','width','height','maxWidth','maxHeight','type'])) {
       const el=$(id==='maxWidth'?'max-width':id==='maxHeight'?'max-height':id);
-      if(el&&ui[id]!==undefined)el.value=String(ui[id]);
+      if(el&&ui[id]!==undefined)el.value=(id==='maxWidth'||id==='maxHeight')&&!ui[id]?'':String(ui[id]);
     }
     for (const [id, value] of Object.entries({'width-range':ui.width, 'height-range':ui.height,
       'max-width-range':ui.maxWidth, 'max-height-range':ui.maxHeight})) {
@@ -269,7 +277,9 @@ export class Gallery {
         const element=node('div','preview-access-item'),info=node('div','preview-access-info');element.dataset.host=key;
         const source=node('p','preview-access-source'),scope=node('p','preview-access-scope'),message=node('p','preview-access-message');
         element.id=`preview-access-item-${++this.previewSequence}`;scope.id=`preview-access-scope-${this.previewSequence}`;message.setAttribute('role','status');
-        scope.textContent=t('同じ配信元のプレビューも表示します。許可は全パス・全ポートが対象です。別サイトの画像はログイン状態を使わずに表示します。保存時は使うことがあります。');
+        scope.textContent=safari
+          ? t('同じ配信元のプレビューも表示します。Safariがこのサイトへのアクセスを尋ねます。別サイトの画像はログイン状態を使わずに表示します。保存時は使うことがあります。')
+          : t('同じ配信元のプレビューも表示します。許可は全パス・全ポートが対象です。別サイトの画像はログイン状態を使わずに表示します。保存時は使うことがあります。');
         const button=node('button','secondary preview-access-grant');button.type='button';button.dataset.host=key;
         button.append(icon('eye'),node('span','',t('許可して画像を表示')));
         button.setAttribute('aria-describedby',scope.id);info.append(source,scope,message);element.append(info,button);list.append(element);
@@ -296,7 +306,9 @@ export class Gallery {
       if(row.message.textContent!==message)row.message.textContent=message;
       row.message.hidden=!message;
     }
+    const wasHidden=panel.hidden;
     panel.hidden=this.previewsPaused||groups.size===0;
+    if(wasHidden&&!panel.hidden)requestAnimationFrame(()=>revealPreviewAccess(panel));
   }
   /** @param {string} url @param {HTMLButtonElement} button */
   requestHostPreviews(url,button){

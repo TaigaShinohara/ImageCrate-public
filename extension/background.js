@@ -268,7 +268,10 @@ async function ownsWorkspaceTab(state, tab) {
   if (visibleURL) return visibleURL === expected;
   // Chrome 116 can omit even our own tab URL without the broad tabs permission.
   // Extension-owned document contexts prove the exact owner without that grant.
-  if (state.workspaceTabId === undefined || !chrome.runtime.getContexts) return false;
+  if (state.workspaceTabId === undefined) return false;
+  // Safari does not implement runtime.getContexts. A live tab whose URL the
+  // browser withheld is still the workspace this extension opened.
+  if (!chrome.runtime.getContexts) return tab.id === state.workspaceTabId;
   try {
     const contexts=await chrome.runtime.getContexts({contextTypes:['TAB'],tabIds:[state.workspaceTabId],documentUrls:[expected]});
     return Array.isArray(contexts) && contexts.some(context=>context?.tabId === state.workspaceTabId && context.frameId === 0 && context.documentUrl === expected);

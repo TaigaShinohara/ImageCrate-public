@@ -10,10 +10,16 @@ export const safari = Boolean(globalThis.chrome?.runtime?.getURL?.('')?.startsWi
 // Safari has no downloads API, so copy that offers it would lead nowhere.
 export const lacksDownloads = () => Boolean(globalThis.chrome) && !globalThis.chrome.downloads?.download;
 
+/** @param {string} text */
+const safariCopy = text => text
+  .replaceAll('Chromeのダウンロード先', 'ブラウザのダウンロード先')
+  .replaceAll('Chrome downloads', 'browser downloads')
+  .replaceAll("Chrome's download", "the browser's download")
+  .replaceAll('Chrome', 'Safari');
 /** @param {string} source */
 const template = source => {
   const text = english && Object.hasOwn(EN, source) ? EN[source] : source;
-  return safari ? text.replaceAll('Chrome', 'Safari') : text;
+  return safari ? safariCopy(text) : text;
 };
 /** @param {string} text @param {Record<string,unknown>} [params] */
 const fill = (text, params) => params ? text.replace(/\{(\w+)\}/g, (all, name) => Object.hasOwn(params, name) ? String(params[name]) : all) : text;
@@ -35,7 +41,7 @@ const compile = () => Object.keys(EN).filter(key => /\{\w+\}/.test(key))
 /** @param {unknown} text @returns {string} */
 export function tr(text) {
   const value = String(text ?? '');
-  if (!english) return safari ? value.replaceAll('Chrome', 'Safari') : value;
+  if (!english) return safari ? safariCopy(value) : value;
   if (Object.hasOwn(EN, value)) return template(value);
   for (const {key, names, match} of patterns ??= compile()) {
     const found = match.exec(value);

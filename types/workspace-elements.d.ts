@@ -86,6 +86,7 @@ interface WorkspaceElements {
   'settings-close': HTMLElementTagNameMap['button']
   'settings-description': HTMLElementTagNameMap['p']
   'destination-downloads': HTMLElementTagNameMap['input']
+  'downloads-option': HTMLElementTagNameMap['label']
   'downloads-caption': HTMLElementTagNameMap['span']
   'directory-option': HTMLElementTagNameMap['label']
   'destination-directory': HTMLElementTagNameMap['input']
