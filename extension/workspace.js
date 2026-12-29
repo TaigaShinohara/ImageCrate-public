@@ -19,9 +19,14 @@ import { t, tr, locale, localizeDocument, lacksDownloads } from './i18n.js';
 /** @template {keyof WorkspaceElements} K @param {K} id */
 const $ = id => /** @type {WorkspaceElements[K]} */ (document.getElementById(id));
 localizeDocument();
+const markPointerInput = () => { document.documentElement.dataset.input = 'pointer'; };
+const markKeyboardInput = (/** @type {KeyboardEvent} */ event) => { if (event.key === 'Tab' || event.key.startsWith('Arrow') || event.key === 'Enter' || event.key === ' ') document.documentElement.dataset.input = 'keyboard'; };
+document.addEventListener('pointerdown', markPointerInput, true);
+document.addEventListener('keydown', markKeyboardInput, true);
 if (lacksDownloads()) {
   $('help-preview').textContent=t('プレビューは、アクセスを許可した配信元の画像を表示します。許可が必要なときは、一覧上部のボタンを押してください。保存するには配信元の許可が必要です。');
   $('help-save').textContent=t('保存先・フォルダ名・保存形式は画面下の「変更」から指定できます。最初は元の形式のまま、ページ名のZIPファイルにまとめます。');
+  $('downloads-option').hidden=true;
 }
 
 const KIND = 'images';
@@ -136,8 +141,8 @@ function updateResetButtons() {
 }
 function resetFilters() {
   $('query').value='';
-  if (widthSlider) widthSlider.reset(); else { $('width').value='0'; $('max-width').value='0'; }
-  if (heightSlider) heightSlider.reset(); else { $('height').value='0'; $('max-height').value='0'; }
+  if (widthSlider) widthSlider.reset(); else { $('width').value='0'; $('max-width').value=''; }
+  if (heightSlider) heightSlider.reset(); else { $('height').value='0'; $('max-height').value=''; }
   $('type').value='';
   $('exclude-ad-like').checked=false;
   renderImages();
@@ -167,7 +172,7 @@ function renderFilterState(filters) {
       if(condition.id==='exclude-ad-like')$(condition.id).checked=false;
       else if(condition.id==='type')$(condition.id).value='';
       else {
-        $(condition.id).value='0';
+        $(condition.id).value=condition.id==='max-width'||condition.id==='max-height'?'':'0';
         widthSlider?.syncFromInputs();
         heightSlider?.syncFromInputs();
       }
@@ -319,7 +324,8 @@ function updateSummary() {
     $('selection').textContent=`${t('選択{n}件',{n:selected.size})}${hidden ? t(' · 非表示{n}件を含む',{n:hidden}) : ''}`;
     $('footer').dataset.selected=String(selected.size > 0);
     const failedScope=state.ui?.saveScope==='failed' && state.ui.failedBatchId===state.batch?.id;
-    $('selection-hint').textContent=failedScope ? '' : hidden ? t('非表示の画像も保存します') : selected.size ? '' : onboardingHint ? t(onboardingHint) : batch.total ? '' : t('画像を選んでください');
+    const adHint=onboardingHint==='「広告除外」を押すと、広告らしい画像を隠せます' && $('exclude-ad-like')?.checked;
+    $('selection-hint').textContent=failedScope ? '' : hidden ? t('非表示の画像も保存します') : selected.size ? '' : onboardingHint && !adHint ? t(onboardingHint) : batch.total ? '' : t('画像を選んでください');
     $('recovery-summary').hidden=!failedScope;$('recovery-cancel').hidden=!failedScope;
     $('recovery-summary').textContent=t('中断した{n}件を新しい保存先・形式で保存します。通常の選択{selected}件は保持します。',{n:batch.interrupted,selected:selected.size});
     $('save-label').textContent=failedScope?t('中断{n}件を新しく保存',{n:batch.interrupted}):t('選択{n}件を保存',{n:selected.size});
@@ -328,6 +334,12 @@ function updateSummary() {
     $('clear').disabled=busy || !selected.size;
   } else for(const el of /** @type {NodeListOf<HTMLInputElement|HTMLSelectElement|HTMLButtonElement>} */ (document.querySelectorAll('.direct-save'))) el.disabled=busy;
   syncPolling(batch.active);
+  syncFooterSpace();
+}
+function syncFooterSpace() {
+  const footer=$('footer');
+  if(!footer)return;
+  document.documentElement.style.setProperty('--footer-space',`${Math.ceil(footer.getBoundingClientRect().height)}px`);
 }
 function renderImages() {
   if(!state)return;
@@ -522,6 +534,7 @@ function renderDestination() {
   $('folder-label').textContent=zipping?t('ZIPファイル名'):t('まとめるフォルダ名');
   $('folder-conflict').hidden=zipping;
   $('destination-downloads').checked=!custom&&!zipping;$('destination-directory').checked=custom;$('destination-zip').checked=zipping;
+  $('downloads-option').hidden=!hasChromeDownloads();
   $('remember-destination').checked=draftRemember;
   $('remember-destination-help').textContent=rememberLoading?t('保存先の設定を読み込んでいます…')
     : !draftRememberPolicy?t('保存先の設定を読み込めませんでした。設定を開き直してください。')
@@ -883,7 +896,7 @@ function createDualRangeController({ wrapId, highlightId, minThumbId, maxThumbId
 
   function syncToInputs() {
     minInput.value = String(currentMin);
-    maxInput.value = String(currentMax >= maxLimit ? 0 : currentMax);
+    maxInput.value = currentMax >= maxLimit ? '' : String(currentMax);
     updateVisuals();
     scheduleFilters();
   }
@@ -994,7 +1007,7 @@ function createDualRangeController({ wrapId, highlightId, minThumbId, maxThumbId
       currentMin = 0;
       currentMax = maxLimit;
       minInput.value = '0';
-      maxInput.value = '0';
+      maxInput.value = '';
       updateVisuals();
     }
   };
@@ -1021,6 +1034,7 @@ heightSlider = createDualRangeController({
 $('reset-width')?.addEventListener('click', () => { widthSlider?.reset(); applyFilters(); });
 $('reset-height')?.addEventListener('click', () => { heightSlider?.reset(); applyFilters(); });
 
+window.addEventListener('resize',syncFooterSpace);
 $('query').addEventListener('input',scheduleFilters);
 $('query').addEventListener('change',flushFilters);
 for(const id of /** @type {const} */ (['type','exclude-ad-like']))$(id).addEventListener('input',applyFilters);
@@ -1043,6 +1057,12 @@ const onboarding = createOnboardingController({
       onboardingHint = pain.workspaceHint;
       updateSummary();
       if (pain.highlight) document.querySelector(pain.highlight)?.classList.add('ob-destination-pulse');
+    }
+    const grant=document.querySelector('#preview-access:not([hidden]) .preview-access-grant');
+    if(grant instanceof HTMLElement){
+      grant.focus({preventScroll:true});
+      grant.scrollIntoView({block:'center',behavior:'instant'});
+      return;
     }
     const firstCardInput = document.querySelector('.image-select:not(:disabled)');
     if (firstCardInput && 'focus' in firstCardInput && typeof firstCardInput.focus==='function') firstCardInput.focus();

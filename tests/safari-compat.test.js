@@ -130,6 +130,29 @@ test('saveSettings and destinationLabel correctly format mobile zip batches', ()
   assert.equal(destinationLabel(settings), 'ZIP保存 / iPhone画像まとめ.zip');
 });
 
+test('Safari workspace copy and layout keep the permission action reachable',()=>{
+  const html=readFileSync(new URL('../extension/workspace.html',import.meta.url),'utf8');
+  const css=readFileSync(new URL('../extension/workspace.css',import.meta.url),'utf8');
+  const workspace=readFileSync(new URL('../extension/workspace.js',import.meta.url),'utf8');
+  const gallery=readFileSync(new URL('../extension/gallery.js',import.meta.url),'utf8');
+  const background=readFileSync(new URL('../extension/background.js',import.meta.url),'utf8');
+  assert.match(html,/id="downloads-option"/);
+  assert.match(html,/id="max-width"[^>]*placeholder="なし"/);
+  assert.match(html,/autocapitalize="off"/);
+  assert.match(html,/theme-color/);
+  assert.match(css,/--footer-space/);
+  assert.match(css,/preview-access-grant \{[^}]*scroll-margin-bottom/);
+  assert.match(workspace,/downloads-option'\)\.hidden/);
+  assert.match(workspace,/maxInput\.value = currentMax >= maxLimit \? ''/);
+  assert.match(gallery,/Safariがこのサイトへのアクセスを尋ねます/);
+  assert.match(gallery,/revealPreviewAccess/);
+  assert.match(background,/if \(!chrome\.runtime\.getContexts\) return tab\.id === state\.workspaceTabId/);
+  assert.match(css,/data-selected="true"\] \.batch-panel \{ display: none; \}/);
+  assert.match(css,/settings-body \{[^}]*padding: 16px 14px 80px/);
+  assert.match(css,/data-input="pointer"/);
+  assert.match(workspace,/dataset\.input = 'pointer'/);
+});
+
 test('Safari host avoids forced unwraps for nullable resources and script messages',()=>{
   const swift=readFileSync(new URL('../safari/ImageCrate/Shared (App)/ViewController.swift',import.meta.url),'utf8');
   assert.doesNotMatch(swift,/as! String|WKWebView!|resourceURL!|withExtension: "html"\)!/);

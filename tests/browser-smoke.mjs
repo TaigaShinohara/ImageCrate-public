@@ -138,7 +138,7 @@ try {
     assert.equal(await manager.locator('#reset-width').getAttribute('data-active'), 'true');
     await manager.locator('#reset-width').click();
     assert.equal(await manager.locator('#width').inputValue(), '0');
-    assert.equal(await manager.locator('#max-width').inputValue(), '0');
+    assert.equal(await manager.locator('#max-width').inputValue(), '');
     assert.equal(await manager.locator('#width-thumb-min').getAttribute('aria-valuenow'), '0');
     assert.equal(await manager.locator('#width-thumb-max').getAttribute('aria-valuenow'), '4000');
     assert.equal(await manager.locator('#reset-width').getAttribute('data-active'), 'false');
@@ -156,7 +156,7 @@ try {
     assert.ok(await manager.locator('#active-filters').isVisible());
     const maxWidthChip=manager.getByRole('button',{name:'幅 500px以下の条件を解除',exact:true});
     await maxWidthChip.focus();await maxWidthChip.press('Enter');
-    assert.equal(await manager.locator('#max-width').inputValue(),'0');
+    assert.equal(await manager.locator('#max-width').inputValue(),'');
     assert.equal(await manager.locator('#width-thumb-max').getAttribute('aria-valuenow'), '4000');
     const widthChip=manager.getByRole('button',{name:'幅 100px以上の条件を解除',exact:true});
     await widthChip.focus();await widthChip.press('Enter');
@@ -166,7 +166,7 @@ try {
     assert.equal(await manager.evaluate(()=>document.activeElement?.classList.contains('filter-chip')),true,'removing a focused chip preserves a useful keyboard focus');
     await manager.locator('#reset-filters').click();
     assert.equal(await manager.locator('#height').inputValue(),'0');assert.equal(await manager.locator('#type').inputValue(),'');
-    assert.equal(await manager.locator('#max-height').inputValue(),'0');
+    assert.equal(await manager.locator('#max-height').inputValue(),'');
     assert.equal(await manager.locator('#height-thumb-min').getAttribute('aria-valuenow'), '0');
     assert.equal(await manager.locator('#height-thumb-max').getAttribute('aria-valuenow'), '4000');
     assert.equal(await manager.locator('#active-filters').isVisible(),false);assert.equal(await manager.locator('#filter-count').isVisible(),false);

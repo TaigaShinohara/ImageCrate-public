@@ -2191,6 +2191,18 @@ test('a URL-less workspace is rejected when contexts do not contain its exact ma
   assert.equal(h.tabCreates.length,1);
 });
 
+test('Safari keeps a URL-less workspace alive when runtime.getContexts is missing',async t=>{
+  const h=await browser(t,{withAlarms:true});pendingSubmission(h);
+  h.tabs.set(100,{id:100});
+  delete h.chrome.runtime.getContexts;
+  await h.restartWorker();
+  await eventually(()=>h.store.get('workspace:work') && h.store.get('workspace:work').closed!==true,'Safari keeps the live workspace when the tab URL is withheld');
+  const existing=await h.openWorkspace(h.tabs.get(1));
+  assert.equal(existing,'work');
+  assert.equal(h.tabCreates.length,0);
+  assert.equal(h.contextCalls.length,0);
+});
+
 test('an explicit foreign workspace URL and a genuinely missing tab cannot be rescued by stale contexts',async t=>{
   const h=await browser(t,{withAlarms:true});pendingSubmission(h);
   h.tabs.set(100,{id:100,url:'https://unrelated.test/'});

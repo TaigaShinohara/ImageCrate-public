@@ -58,4 +58,7 @@ test('an English UI translates static and runtime messages; Japanese stays uncha
   assert.equal(ja.t('選択{n}件を保存', {n:3}), '選択3件を保存');
   const safari = await load('ja', 'safari-web-extension://x/');
   assert.equal(safari.tr('Chromeのダウンロード履歴に保存結果がありません。'), 'Safariのダウンロード履歴に保存結果がありません。');
+  assert.equal(safari.t('Chromeのダウンロード先'), 'ブラウザのダウンロード先');
+  const safariEn = await load('en-US', 'safari-web-extension://x/');
+  assert.equal(safariEn.t('Chromeのダウンロード先'), 'browser downloads');
 });
