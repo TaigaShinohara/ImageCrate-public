@@ -85,7 +85,7 @@ try {
         return r.height > 0 && r.top >= box.top && r.bottom <= Math.min(box.bottom, innerHeight) + 1;
       };
       return {
-        ready: [id, '#cancel', '#save-status', '#batch-destination'].every(visible),
+        ready: [id, '#cancel', '#save-status', '#batch', '#batch-toggle'].every(visible),
         overflow: tray.scrollWidth > tray.clientWidth || tray.scrollHeight > tray.clientHeight + 1,
         duplicate: !!document.querySelector('#save').getClientRects().length,
       };

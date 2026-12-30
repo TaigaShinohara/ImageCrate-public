@@ -150,7 +150,16 @@ test('Safari workspace copy and layout keep the permission action reachable',()=
   assert.match(css,/data-selected="true"\] \.batch-panel \{ display: none; \}/);
   assert.match(css,/settings-body \{[^}]*padding: 16px 14px 80px/);
   assert.match(css,/data-input="pointer"/);
+  assert.match(css,/data-kind="idle"/);
+  assert.match(css,/data-format="original"/);
+  assert.match(css,/text-overflow: ellipsis/);
+  assert.match(css,/zip-delivery:not\(\[hidden\]\)\) #batch-toggle/);
+  assert.match(workspace,/ZIPを渡すまで、このタブを開いたままにしてください。/);
+  assert.match(css,/html\[data-input="pointer"\] \.return-gallery/);
+  assert.match(css,/#cancel:not\(\[hidden\]\) ~ #save:disabled/);
   assert.match(workspace,/dataset\.input = 'pointer'/);
+  assert.match(workspace,/dataset\.format=applied\.format/);
+  assert.match(workspace,/classList\.add\('sr-only'\)/);
 });
 
 test('Safari host avoids forced unwraps for nullable resources and script messages',()=>{

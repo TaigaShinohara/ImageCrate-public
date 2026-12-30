@@ -346,6 +346,7 @@ export const EN = Object.freeze({
   "設定を保存中…": "Applying…",
   "設定を適用": "Apply",
   "ZIPを保存・共有するまで、このタブを開いたままにしてください。": "Keep this tab open until you save or share the ZIP.",
+  "ZIPを渡すまで、このタブを開いたままにしてください。": "Keep this tab open until the ZIP is handed over.",
   "画像を変換して保存します。処理中はこのタブを開いたままにしてください。": "Images will be converted. Keep this tab open while it works.",
   "選択したフォルダへ保存します。保存中はこのタブを開いたままにしてください。": "Saving to your folder. Keep this tab open while it works.",
   "今回の保存先: {destination}": "Destination: {destination}",

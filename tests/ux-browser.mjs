@@ -361,6 +361,35 @@ try {
   await manager.setViewportSize({width: 1280, height: 900});
   await manager.emulateMedia({colorScheme: null});
   checked('light and dark galleries keep the first row visible above the save tray');
+  await manager.setViewportSize({width: 390, height: 800});
+  await manager.evaluate(() => window.scrollTo(0, 0));
+  const compactFooter = await manager.evaluate(() => {
+    const footer = document.querySelector('.footer-inner');
+    const format = document.querySelector('.format-summary');
+    const hint = document.querySelector('#selection-hint');
+    const summary = document.querySelector('#destination-summary');
+    const change = document.querySelector('#destination-change');
+    const image = document.querySelector('#grid .thumb');
+    return {
+      footerHeight: footer.getBoundingClientRect().height,
+      formatHidden: getComputedStyle(format).display === 'none',
+      hintHidden: getComputedStyle(hint).display === 'none',
+      summaryEllipsis: getComputedStyle(summary).textOverflow === 'ellipsis' && getComputedStyle(summary).whiteSpace === 'nowrap',
+      changeHeight: change.getBoundingClientRect().height,
+      firstRowVisible: image.getBoundingClientRect().bottom <= footer.getBoundingClientRect().top,
+      format: document.querySelector('#footer').dataset.format,
+    };
+  });
+  assert.equal(compactFooter.format, 'original');
+  assert.equal(compactFooter.formatHidden, true, 'original format stays in settings on a phone-width footer');
+  assert.equal(compactFooter.hintHidden, true, 'the idle save hint does not take a phone footer row');
+  assert.equal(compactFooter.summaryEllipsis, true);
+  assert.ok(compactFooter.changeHeight >= 44, 'save-settings control keeps a 44px target');
+  assert.ok(compactFooter.firstRowVisible, JSON.stringify(compactFooter));
+  assert.ok(compactFooter.footerHeight <= 160, `phone footer stays compact: ${compactFooter.footerHeight}`);
+  await screenshot(manager, 'compact-footer-390');
+  await manager.setViewportSize({width: 1280, height: 900});
+  checked('phone-width save tray stays compact while original format and idle hint remain available to settings and assistive text');
   await manager.locator('#destination-change').click();
   await readyRemember(manager);
   assert.equal(await manager.locator('#directory-status').isVisible(),false);
@@ -464,11 +493,45 @@ try {
   assert.equal(await manager.evaluate(() => document.activeElement?.classList.contains('card-save-jump')), true);
   await manager.keyboard.press('Enter');
   assert.equal(await manager.evaluate(() => document.activeElement.id), 'save');
-  await manager.locator('#return-gallery').click();
+  await manager.locator('#return-gallery').focus();
+  await manager.keyboard.press('Enter');
   assert.equal(await manager.evaluate(() => document.activeElement?.dataset.url), firstURL);
   await manager.locator('#skip-save').focus(); await manager.keyboard.press('Enter');
   assert.equal(await manager.evaluate(() => document.activeElement.id), 'save');
   checked('keyboard Space, Tab to save jump, save focus and return-to-card');
+
+  await manager.locator('#destination-change').click();
+  await manager.waitForFunction(() => document.querySelector('#save-settings').open);
+  await manager.locator('#settings-close').click();
+  await manager.waitForFunction(() => !document.querySelector('#save-settings').open);
+  const pointerFocus = await manager.evaluate(() => {
+    const change = document.querySelector('#destination-change');
+    return {
+      input: document.documentElement.dataset.input,
+      changeOutline: getComputedStyle(change).outlineStyle,
+    };
+  });
+  assert.equal(pointerFocus.input, 'pointer');
+  assert.equal(pointerFocus.changeOutline, 'none', 'pointer focus does not leave a tap ring on the change button');
+  const firstWasChecked = await manager.locator('.image-select').first().isChecked();
+  await manager.locator('.image-select').first().click();
+  const tappedCard = await manager.evaluate(() => getComputedStyle(document.querySelector('.card')).outlineStyle);
+  assert.equal(tappedCard, 'none', 'tapping a card does not leave a keyboard focus ring');
+  if ((await manager.locator('.image-select').first().isChecked()) !== firstWasChecked) await manager.locator('.image-select').first().click();
+  await manager.locator('.image-select').first().focus();
+  await manager.keyboard.press('Tab');
+  const keyboardFocus = await manager.evaluate(() => {
+    const active = document.activeElement;
+    const card = active?.closest?.('.card');
+    return {
+      input: document.documentElement.dataset.input,
+      outline: getComputedStyle(active).outlineStyle,
+      cardOutline: card ? getComputedStyle(card).outlineStyle : '',
+    };
+  });
+  assert.equal(keyboardFocus.input, 'keyboard');
+  assert.ok(keyboardFocus.outline !== 'none' || keyboardFocus.cardOutline === 'solid', JSON.stringify(keyboardFocus));
+  checked('pointer taps hide focus rings and keyboard Tab restores a visible focus ring');
 
   await manager.locator('.image-select').nth(1).check(); await selectedCount(manager, 2);
   await manager.locator('#query').fill('no-result-synthetic-filter');await manager.locator('#query').dispatchEvent('change');
@@ -482,6 +545,7 @@ try {
   const selectedURLs = (await stateFor(manager)).selectedURLs;
   await manager.reload();
   await manager.waitForFunction(() => document.querySelector('#message').textContent.includes('前回'));
+  assert.equal(await manager.locator('.scan-status').evaluate(node => node.classList.contains('sr-only')), true, 'restored results keep the live announcement without taking gallery space');
   assert.equal(await manager.locator('#view-selected').getAttribute('aria-pressed'), 'true');
   assert.equal(await manager.locator('.image-select:checked').count(), 2);
   assert.equal(await manager.locator('#query').inputValue(), 'no-result-synthetic-filter');
