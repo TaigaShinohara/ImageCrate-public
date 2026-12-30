@@ -66,6 +66,7 @@ button:disabled { cursor: default; opacity: .42; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 html[data-input="pointer"] :focus,
 html[data-input="pointer"] :focus-visible { outline: none; }
+html[data-input="pointer"] .card:has(input:focus-visible) { outline: none; }
 h1, h2, h3, p { margin: 0; }
 h2 { font-size: 1.375rem; letter-spacing: -.5px; }
 h3 { font-size: 1.0625rem; }
@@ -220,6 +221,7 @@ button.secondary.preview-access-grant { max-width: 100%; color: var(--accent); b
 .card-save-jump { position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; overflow: hidden; clip-path: inset(50%); }
 /* Keep the grid stationary when switching between keyboard and pointer. */
 .card-save-jump:focus-visible { z-index: 3; inset: auto 8px 8px; width: auto; height: auto; min-height: 44px; padding: 6px 8px; clip-path: none; border: 2px solid var(--accent); border-radius: var(--radius-sm); background: var(--paper); color: var(--accent); }
+html[data-input="pointer"] .card-save-jump:focus-visible { position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; overflow: hidden; clip-path: inset(50%); border: 0; }
 .gallery-views { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-right: auto; }
 .gallery-views button { position: relative; min-width: 48px; padding: 6px 0; font-size: .9375rem; }
 .gallery-views [aria-pressed="true"]::after { content: ""; position: absolute; bottom: 0; left: 0; height: 3px; width: 24px; background: currentColor; }
@@ -228,6 +230,10 @@ button.secondary.preview-access-grant { max-width: 100%; color: var(--accent); b
 .new-marker { display: inline-block; margin-top: 5px; color: var(--accent); font-size: .8125rem; }
 .selection-link { min-height: 44px; min-width: 44px; justify-content: flex-start; text-align: left; padding: 0; border-radius: 3px; color: var(--accent); }
 .return-gallery { font-size: .8125rem; }
+.return-gallery:not(:focus-visible),
+html[data-input="pointer"] .return-gallery { position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; overflow: hidden; clip-path: inset(50%); }
+#cancel:not([hidden]) ~ #save:disabled { display: none; }
+.footer-inner:has(#zip-delivery:not([hidden])) .destination-row { display: none; }
 .skip-link { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .skip-link:focus { position: relative; display: block; width: auto; height: auto; clip-path: none; padding: 12px; }
 .continuation { display: grid; justify-items: center; gap: 8px; margin-top: 20px; }
@@ -441,9 +447,9 @@ body:has(.onboarding-dialog[open]) { overflow: hidden; }
   .footer[data-batch-state="complete"] .batch-format { flex-basis: 100%; }
   /* During ZIP handoff the batch summary already names the file and format.
      Keep Stop, the next action and its status together above Safari's toolbar. */
-  #cancel:not([hidden]) ~ #save:disabled { display: none; }
-  .footer-inner:has(#zip-delivery:not([hidden])) .destination-row { display: none; }
   .footer-inner:has(#zip-delivery:not([hidden])) .batch-panel { padding-top: 4px; gap: 4px 12px; }
+  .footer-inner:has(#zip-delivery:not([hidden])) #batch-toggle { display: inline-flex; font-size: .8125rem; text-decoration: underline; text-underline-offset: 4px; }
+  .footer-inner:has(#zip-delivery:not([hidden])) #batch-toggle[aria-expanded="false"] ~ * { display: none; }
   .zip-delivery > button { flex: 1 1 auto; min-width: 0; min-height: 48px; padding-inline: 12px; }
   .zip-delivery:has(#zip-confirm:not([hidden])) #zip-deliver {
     color: var(--ink);
@@ -451,7 +457,6 @@ body:has(.onboarding-dialog[open]) { overflow: hidden; }
     font-size: .8125rem;
   }
   #zip-confirm { color: var(--yohaku-on-accent); background: var(--accent); }
-  .return-gallery:not(:focus-visible) { position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; overflow: hidden; clip-path: inset(50%); }
   .save-actions .primary { padding-inline: 8px; flex: 1; min-width: 0; }
 
 }
@@ -468,13 +473,17 @@ body:has(.onboarding-dialog[open]) { overflow: hidden; }
   .filter-panel .type-field { flex-basis: 100%; }
   .footer-inner { gap: 4px 8px; padding: 8px 12px; }
   .destination-row { gap: 4px; }
-  .destination-pill { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "label summary change" "format format change"; width: 100%; gap: 0 6px; }
+  .destination-pill { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "label summary change"; width: 100%; gap: 0 6px; }
   .destination-icon { display: none; }
   .destination-label { grid-area: label; }
-  .destination-summary { grid-area: summary; line-height: 1.35; }
+  .destination-summary { grid-area: summary; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .destination-sep { display: none; }
-  .destination-pill .format-summary { grid-area: format; white-space: normal; line-height: 1.35; }
+  .destination-pill .format-summary { display: none; }
+  .footer:not([data-format="original"]) .destination-pill { grid-template-areas: "label summary change" "format format change"; }
+  .footer:not([data-format="original"]) .format-summary { display: block; grid-area: format; white-space: normal; line-height: 1.35; }
   .destination-btn { grid-area: change; }
+  .selection-hint[data-kind="idle"] { display: none; }
+  .directory-warning { margin-top: 0; line-height: 1.35; }
   .filter-disclosure > summary { gap: 6px; padding: 9px 10px; }
   .help-steps { flex-direction: column; gap: 10px; }
   .save-actions { gap: 6px; }

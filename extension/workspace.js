@@ -20,7 +20,7 @@ import { t, tr, locale, localizeDocument, lacksDownloads } from './i18n.js';
 const $ = id => /** @type {WorkspaceElements[K]} */ (document.getElementById(id));
 localizeDocument();
 const markPointerInput = () => { document.documentElement.dataset.input = 'pointer'; };
-const markKeyboardInput = (/** @type {KeyboardEvent} */ event) => { if (event.key === 'Tab' || event.key.startsWith('Arrow') || event.key === 'Enter' || event.key === ' ') document.documentElement.dataset.input = 'keyboard'; };
+const markKeyboardInput = (/** @type {KeyboardEvent} */ event) => { if (event.key === 'Tab' || event.key === 'Escape' || event.key === 'Home' || event.key === 'End' || event.key.startsWith('Arrow') || event.key === 'Enter' || event.key === ' ') document.documentElement.dataset.input = 'keyboard'; };
 document.addEventListener('pointerdown', markPointerInput, true);
 document.addEventListener('keydown', markKeyboardInput, true);
 if (lacksDownloads()) {
@@ -325,6 +325,8 @@ function updateSummary() {
     $('footer').dataset.selected=String(selected.size > 0);
     const failedScope=state.ui?.saveScope==='failed' && state.ui.failedBatchId===state.batch?.id;
     const adHint=onboardingHint==='「広告除外」を押すと、広告らしい画像を隠せます' && $('exclude-ad-like')?.checked;
+    const hintKind=failedScope || selected.size || batch.total ? '' : hidden ? 'hidden' : onboardingHint && !adHint ? 'onboarding' : 'idle';
+    $('selection-hint').dataset.kind=hintKind;
     $('selection-hint').textContent=failedScope ? '' : hidden ? t('非表示の画像も保存します') : selected.size ? '' : onboardingHint && !adHint ? t(onboardingHint) : batch.total ? '' : t('画像を選んでください');
     $('recovery-summary').hidden=!failedScope;$('recovery-cancel').hidden=!failedScope;
     $('recovery-summary').textContent=t('中断した{n}件を新しい保存先・形式で保存します。通常の選択{selected}件は保持します。',{n:batch.interrupted,selected:selected.size});
@@ -522,8 +524,9 @@ function renderDestination() {
   if(!settings || !state)return;
   const applied=saveSettings(settings,state.title);$('destination-summary').textContent=destinationLabel(applied);$('destination-summary').title=destinationLabel(applied);
   $('format-summary').textContent=formatLabel(applied.format);
+  $('footer').dataset.format=applied.format;
   $('directory-warning').hidden=!requiresWorkspace(applied) || (applied.destination==='zip' && !selected.size && !managedRunning && !state.jobs.some(job=>job.status!=='complete'));
-  $('directory-warning').textContent=applied.destination==='zip'?t('ZIPを保存・共有するまで、このタブを開いたままにしてください。'):applied.format!=='original'?t('画像を変換して保存します。処理中はこのタブを開いたままにしてください。'):t('選択したフォルダへ保存します。保存中はこのタブを開いたままにしてください。');
+  $('directory-warning').textContent=applied.destination==='zip'?t('ZIPを渡すまで、このタブを開いたままにしてください。'):applied.format!=='original'?t('画像を変換して保存します。処理中はこのタブを開いたままにしてください。'):t('選択したフォルダへ保存します。保存中はこのタブを開いたままにしてください。');
   $('destination-change').disabled=isBusy();
   $('batch-destination').textContent=state.batch?t('今回の保存先: {destination}',{destination:destinationLabel(state.batch)}):'';
   $('batch-destination').title=$('batch-destination').textContent;
@@ -1122,7 +1125,7 @@ try {
   widthSlider?.syncFromInputs();
   heightSlider?.syncFromInputs();
   render();
-  if(!state.scanned)await scan();else{$('message').textContent=t('前回の取得結果を表示');applyState(await send('get'));}
+  if(!state.scanned)await scan();else{$('message').textContent=t('前回の取得結果を表示');$('message').parentElement?.classList.add('sr-only');applyState(await send('get'));}
   if(shouldAutoShowOnboarding())onboarding?.open(false);
   requestAnimationFrame(()=>window.scrollTo(0,state.ui?.scrollY || 0));
   syncPolling();
